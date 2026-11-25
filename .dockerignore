@@ -24,6 +24,9 @@ venv
 .venv
 env
 
+# --- 비밀값 ---
+.env
+
 # --- IDE/에디터 ---
 .vscode
 .idea
