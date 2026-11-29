@@ -12,7 +12,23 @@ API 엔드포인트 Rate Limiting (속도 제한) 클래스
 Redis 캐시 백엔드를 사용합니다.
 """
 
-from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
+from rest_framework.throttling import AnonRateThrottle, SimpleRateThrottle, UserRateThrottle
+
+
+class ClientAddressRateThrottle(SimpleRateThrottle):
+    """
+    로그인 여부와 상관없이 클라이언트 주소로 세는 속도 제한
+
+    AnonRateThrottle 은 로그인한 요청을 세지 않는다. 로그인·회원가입·비밀번호 재설정은
+    로그인하지 않은 사람이 부르는 곳이라, 여기서 익명만 세면 자기 계정 토큰을 붙인 요청이 제한을 통째로 건너뛴다.
+    캐시 키 형식은 AnonRateThrottle 과 같다.
+    """
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": self.get_ident(request),
+        }
 
 
 # ============================================================
@@ -20,7 +36,7 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 # ============================================================
 
 
-class LoginRateThrottle(AnonRateThrottle):
+class LoginRateThrottle(ClientAddressRateThrottle):
     """
     로그인 엔드포인트 속도 제한
 
@@ -32,7 +48,7 @@ class LoginRateThrottle(AnonRateThrottle):
     scope = "login"
 
 
-class RegisterRateThrottle(AnonRateThrottle):
+class RegisterRateThrottle(ClientAddressRateThrottle):
     """
     회원가입 엔드포인트 속도 제한
 
@@ -56,7 +72,7 @@ class TokenRefreshRateThrottle(UserRateThrottle):
     scope = "token_refresh"
 
 
-class PasswordResetRateThrottle(AnonRateThrottle):
+class PasswordResetRateThrottle(ClientAddressRateThrottle):
     """
     비밀번호 재설정 엔드포인트 속도 제한
 
