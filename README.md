@@ -116,13 +116,13 @@ pytest shopping/tests/integration/test_order_concurrency.py shopping/tests/integ
 
 ```
 shopping/tests/
-├── api/            # 엔드포인트 (919)
-├── unit/           # 모델, 서비스, 시리얼라이저 (607)
-├── schema/         # 성공 응답을 OpenAPI 문서와 대조(엔드포인트 116개 중 100개), 상태 기반 워크플로, 퍼즈 (493)
-├── integration/    # 동시성 불변식, 상태 전이 (71)
-├── tasks/          # Celery 태스크 (44)
-├── commands/       # management command (38)
-└── admin/          # Django Admin (21)
+├── api/            # 엔드포인트
+├── unit/           # 모델, 서비스, 시리얼라이저
+├── schema/         # 성공 응답을 OpenAPI 문서와 대조(엔드포인트 116개 중 100개), 상태 기반 워크플로, 퍼즈
+├── integration/    # 동시성 불변식, 상태 전이
+├── tasks/          # Celery 태스크
+├── commands/       # management command
+└── admin/          # Django Admin
 ```
 
 기본 `pytest`는 무거운 마커(`concurrency`, `load_test`, `heavy`, `flaky` 등)를 뺀다(`pyproject.toml`의 `addopts` 참고). `tests/hybrid/`와 `tests/integration/`은 Redis/Kafka/OTEL 같은 실제 인프라가 필요하고, 일부는 아래 결제 복구 라이브러리가 설치된 환경에서만 수집된다.
