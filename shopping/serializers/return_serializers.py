@@ -29,8 +29,8 @@ class ReturnItemSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "product_name", "product_price", "subtotal"]
 
     def get_subtotal(self, obj: ReturnItem) -> str:
-        """반품 금액 계산"""
-        return obj.get_subtotal()
+        """반품 금액 계산 (다른 금액 필드처럼 문자열)"""
+        return str(obj.get_subtotal())
 
 
 class ReturnCreateSerializer(serializers.ModelSerializer):

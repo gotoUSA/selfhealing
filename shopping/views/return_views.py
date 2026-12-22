@@ -27,11 +27,20 @@ from shopping.serializers.return_serializers import (
 # ===== Swagger 문서화용 응답 Serializers =====
 
 
-class ReturnCreateResponseSerializer(drf_serializers.Serializer):
-    """교환/환불 신청 응답"""
+class _ReturnWithDetailResponseSerializer(drf_serializers.Serializer):
+    """메시지와 교환/환불 상세를 함께 담는 응답"""
 
     message = drf_serializers.CharField()
-    return_ = ReturnDetailSerializer(source="return")
+
+    def get_fields(self) -> dict[str, drf_serializers.Field]:
+        # 응답 키가 파이썬 예약어 "return" 이라 클래스 속성으로 선언할 수 없다
+        fields = super().get_fields()
+        fields["return"] = ReturnDetailSerializer()
+        return fields
+
+
+class ReturnCreateResponseSerializer(_ReturnWithDetailResponseSerializer):
+    """교환/환불 신청 응답"""
 
 
 class ReturnMessageResponseSerializer(drf_serializers.Serializer):
@@ -40,11 +49,8 @@ class ReturnMessageResponseSerializer(drf_serializers.Serializer):
     message = drf_serializers.CharField()
 
 
-class ReturnActionResponseSerializer(drf_serializers.Serializer):
+class ReturnActionResponseSerializer(_ReturnWithDetailResponseSerializer):
     """교환/환불 액션 응답"""
-
-    message = drf_serializers.CharField()
-    return_ = ReturnDetailSerializer(source="return")
 
 
 class ReturnErrorResponseSerializer(drf_serializers.Serializer):
@@ -94,7 +100,7 @@ class ReturnErrorResponseSerializer(drf_serializers.Serializer):
     ),
     partial_update=extend_schema(
         request=ReturnUpdateSerializer,
-        responses={200: ReturnDetailSerializer, 400: ReturnErrorResponseSerializer},
+        responses={200: ReturnUpdateSerializer, 400: ReturnErrorResponseSerializer},
         summary="교환/환불 정보를 수정한다.",
         description="""
 처리 내용:

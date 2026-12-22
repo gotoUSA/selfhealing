@@ -117,7 +117,7 @@ class ProductQuestionDetailSerializer(serializers.ModelSerializer):
 
     product_name = serializers.CharField(source="product.name", read_only=True)
 
-    answer = ProductAnswerSerializer(read_only=True)
+    answer = ProductAnswerSerializer(read_only=True, allow_null=True)
     can_edit = serializers.SerializerMethodField()
     can_answer = serializers.SerializerMethodField()
 

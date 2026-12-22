@@ -36,12 +36,6 @@ class QAErrorResponseSerializer(drf_serializers.Serializer):
     error = drf_serializers.CharField()
 
 
-class QAMessageResponseSerializer(drf_serializers.Serializer):
-    """문의 메시지 응답"""
-
-    message = drf_serializers.CharField()
-
-
 class ProductQuestionPagination(PageNumberPagination):
     """상품 문의 페이지네이션"""
 
@@ -292,14 +286,15 @@ class ProductQuestionViewSet(viewsets.ModelViewSet):
         serializer = ProductAnswerUpdateSerializer(answer, data=request.data, partial=True)
 
         if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
+            answer = serializer.save()
+            # 작성(answer)과 같은 모양으로 전체 답변을 돌려준다
+            return Response(ProductAnswerSerializer(answer).data)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     @extend_schema(
         responses={
-            204: QAMessageResponseSerializer,
+            204: None,
             404: QAErrorResponseSerializer,
         },
         summary="답변을 삭제한다.",
@@ -336,7 +331,7 @@ class ProductQuestionViewSet(viewsets.ModelViewSet):
         question.is_answered = False
         question.save(update_fields=["is_answered"])
 
-        return Response({"message": "답변이 삭제되었습니다."}, status=status.HTTP_204_NO_CONTENT)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema_view(

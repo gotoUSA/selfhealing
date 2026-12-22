@@ -301,11 +301,8 @@ class CartViewSet(viewsets.GenericViewSet):
             )
 
             if cart_item is None:
-                # 수량이 0이면 삭제됨
-                return Response(
-                    {"message": "장바구니에서 삭제되었습니다."},
-                    status=status.HTTP_204_NO_CONTENT,
-                )
+                # 수량이 0이면 삭제됨. 204 는 본문을 담지 않는다
+                return Response(status=status.HTTP_204_NO_CONTENT)
 
             return Response(
                 {
@@ -323,7 +320,7 @@ class CartViewSet(viewsets.GenericViewSet):
 
     @extend_schema(
         responses={
-            204: CartMessageResponseSerializer,
+            204: None,
             404: CartErrorResponseSerializer,
         },
         summary="장바구니 아이템을 삭제한다.",
@@ -337,11 +334,8 @@ class CartViewSet(viewsets.GenericViewSet):
         cart = self._get_cart()
 
         try:
-            product_name = CartService.remove_item(cart=cart, item_id=pk)
-            return Response(
-                {"message": f"{product_name}이(가) 장바구니에서 삭제되었습니다."},
-                status=status.HTTP_204_NO_CONTENT,
-            )
+            CartService.remove_item(cart=cart, item_id=pk)
+            return Response(status=status.HTTP_204_NO_CONTENT)
         except CartServiceError as e:
             if e.code == "ITEM_NOT_FOUND":
                 raise NotFound(e.message)

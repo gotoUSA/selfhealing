@@ -61,6 +61,9 @@ class CategorySerializer(serializers.ModelSerializer):
     # 전체 경로 (예: "전자제품 > 컴퓨터 > 노트북")
     full_path = serializers.SerializerMethodField(help_text="최상위부터 현재까지의 전체 경로")
 
+    # 모델이 이름으로 만드는 슬러그라 한글이 들어간다 (Category.save 의 slugify(allow_unicode=True))
+    slug = serializers.CharField(read_only=True, help_text="URL용 슬러그 (한글 포함)")
+
     class Meta:
         model = Category
         fields = [

@@ -29,6 +29,9 @@ class PaymentSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    # 영수증이 없는 결제는 빈 문자열 (모델 blank=True)
+    receipt_url = serializers.URLField(read_only=True, allow_blank=True)
+
     class Meta:
         model = Payment
         fields = [

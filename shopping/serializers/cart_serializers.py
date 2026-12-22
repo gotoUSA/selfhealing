@@ -38,7 +38,8 @@ class CartItemSerializer(serializers.ModelSerializer):
         max_digits=10,
         decimal_places=0,
         read_only=True,
-        help_text="담은 시점 가격",
+        allow_null=True,
+        help_text="담은 시점 가격 (기록이 없는 항목은 null)",
     )
     is_price_changed = serializers.BooleanField(read_only=True, help_text="가격 변경 여부")
     price_difference = serializers.DecimalField(
@@ -166,8 +167,13 @@ class CartSerializer(serializers.ModelSerializer):
     items = CartItemSerializer(many=True, read_only=True)
 
     # 사용자 정보 (간단히)
-    user_id = serializers.IntegerField(source="user.id", read_only=True, help_text="사용자 ID")
-    user_username = serializers.CharField(source="user.username", read_only=True, help_text="사용자명")
+    # 비회원 장바구니는 user 가 없어 null. allow_null 이 없으면 DRF 가 키 자체를 빼 버린다
+    user_id = serializers.IntegerField(
+        source="user.id", read_only=True, allow_null=True, help_text="사용자 ID (비회원은 null)"
+    )
+    user_username = serializers.CharField(
+        source="user.username", read_only=True, allow_null=True, help_text="사용자명 (비회원은 null)"
+    )
 
     # 집계 정보
     total_amount = serializers.SerializerMethodField(help_text="총 금액")

@@ -303,7 +303,8 @@ urlpatterns = [
         CartViewSet.as_view({"post": "add_item"}),
         name="cart-add-item",
     ),
-    path("cart/items/", CartViewSet.as_view({"get": "items"}), name="cart-items"),
+    # items 는 페이지를 나누지 않고 전부 돌려준다. pagination_class=None 은 문서(drf-spectacular)가 페이지네이션으로 적지 않게 하려는 것
+    path("cart/items/", CartViewSet.as_view({"get": "items"}, pagination_class=None), name="cart-items"),
     path(
         "cart/items/<int:pk>/",
         CartViewSet.as_view({"patch": "update_item", "delete": "delete_item"}),

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_serializer
 
 from rest_framework import permissions, serializers as drf_serializers, status
 from rest_framework.decorators import action
@@ -112,6 +112,8 @@ class WishlistMoveToCartRequestSerializer(drf_serializers.Serializer):
 # ===== Swagger 문서화용 응답 Serializers =====
 
 
+# 액션 이름이 list 라 drf-spectacular 가 목록(배열·페이지네이션)으로 감싸지 않게 한다. 응답은 객체 하나다
+@extend_schema_serializer(many=False)
 class WishlistListResponseSerializer(drf_serializers.Serializer):
     """찜 목록 조회 응답"""
 
@@ -353,7 +355,7 @@ class WishlistViewSet(GenericViewSet):
             ),
         ],
         responses={
-            204: WishlistMessageResponseSerializer,
+            204: None,
             400: WishlistErrorResponseSerializer,
             404: WishlistMessageResponseSerializer,
         },
@@ -379,10 +381,7 @@ class WishlistViewSet(GenericViewSet):
                 product_id=int(product_id),
             )
 
-            return Response(
-                {"message": "찜 목록에서 제거되었습니다."},
-                status=status.HTTP_204_NO_CONTENT,
-            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
 
         except WishlistServiceError as e:
             return self._handle_service_error(e)
@@ -440,7 +439,7 @@ class WishlistViewSet(GenericViewSet):
             ),
         ],
         responses={
-            204: WishlistMessageResponseSerializer,
+            204: None,
             400: WishlistErrorResponseSerializer,
         },
         summary="찜 목록을 전체 삭제한다.",
@@ -461,12 +460,9 @@ class WishlistViewSet(GenericViewSet):
             )
 
         try:
-            count = WishlistService.clear(user=request.user)
+            WishlistService.clear(user=request.user)
 
-            return Response(
-                {"message": f"{count}개의 상품이 찜 목록에서 삭제되었습니다."},
-                status=status.HTTP_204_NO_CONTENT,
-            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
 
         except WishlistServiceError as e:
             return self._handle_service_error(e)

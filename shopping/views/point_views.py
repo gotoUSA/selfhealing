@@ -84,8 +84,16 @@ class PointStatisticsThisMonthSerializer(drf_serializers.Serializer):
 class PointStatisticsAllTimeSerializer(drf_serializers.Serializer):
     """전체 포인트 통계"""
 
-    total_earned = drf_serializers.IntegerField()
-    total_used = drf_serializers.IntegerField()
+    earned = drf_serializers.IntegerField()
+    used = drf_serializers.IntegerField()
+
+
+class PointStatisticsByTypeSerializer(drf_serializers.Serializer):
+    """유형별 포인트 통계"""
+
+    type = drf_serializers.CharField()
+    count = drf_serializers.IntegerField()
+    total = drf_serializers.IntegerField()
 
 
 class PointStatisticsResponseSerializer(drf_serializers.Serializer):
@@ -94,7 +102,7 @@ class PointStatisticsResponseSerializer(drf_serializers.Serializer):
     current_points = drf_serializers.IntegerField()
     this_month = PointStatisticsThisMonthSerializer()
     all_time = PointStatisticsAllTimeSerializer()
-    by_type = drf_serializers.DictField()
+    by_type = PointStatisticsByTypeSerializer(many=True)
 
 
 class PointErrorResponseSerializer(drf_serializers.Serializer):

@@ -6,11 +6,27 @@ from typing import Any
 from django.contrib.auth import get_user_model
 from django.db.models import Avg
 
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from ..models.product import Category, Product, ProductImage, ProductReview
 
 User = get_user_model()
+
+
+@extend_schema_field(OpenApiTypes.STR)
+class _FormattedDateTimeField(serializers.DateTimeField):
+    """format 으로 "2025년 01월 02일" 같은 글자를 내보내는 필드. 문서에는 date-time 이 아니라 문자열로 적는다."""
+
+
+@extend_schema_field({"type": "string", "maxLength": 200, "pattern": r"^\S*$"})
+class _ProductSlugField(serializers.SlugField):
+    """
+    상품 등록·수정의 slug. 입력은 ASCII 슬러그만 받지만, 비워 두면 모델이 상품명으로 만든
+    한글 슬러그가 응답에 담긴다. 요청과 응답이 같은 문서 컴포넌트를 쓰므로 문서에는 둘 다에 맞는
+    "공백 없는 문자열"만 적는다 (패턴을 비워 두면 drf-spectacular 가 입력 검증기의 ASCII 패턴을 넣는다).
+    """
 
 
 def _rounded_rating(value: Any) -> float:
@@ -60,6 +76,10 @@ class ProductListSerializer(serializers.ModelSerializer):
     # 찜 관련 필드
     wishlist_count = serializers.SerializerMethodField(help_text="찜한 사용자 수")
     is_wished = serializers.SerializerMethodField(help_text="현재 사용자가 찜했는지 여부")
+
+    # 모델이 상품명으로 만드는 슬러그라 한글이 들어간다 (Product.save 의 slugify(allow_unicode=True)).
+    # SlugField(allow_unicode=True) 의 패턴 \w 는 문서(ECMA 정규식)에서 ASCII 로 읽혀서 패턴 없는 문자열로 적는다
+    slug = serializers.CharField(read_only=True, help_text="URL용 슬러그")
 
     class Meta:
         model = Product
@@ -163,7 +183,7 @@ class ProductReviewSerializer(serializers.ModelSerializer):
     """상품 리뷰"""
 
     user_display_name = serializers.SerializerMethodField()
-    created_at_formatted = serializers.DateTimeField(source="created_at", format="%Y년 %m월 %d일", read_only=True)
+    created_at_formatted = _FormattedDateTimeField(source="created_at", format="%Y년 %m월 %d일", read_only=True)
 
     class Meta:
         model = ProductReview
@@ -189,7 +209,8 @@ class ProductDetailSerializer(serializers.ModelSerializer):
     category_id = serializers.IntegerField(source="category.id", read_only=True)
     category_name = serializers.CharField(source="category.name", read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
-    category_parent_name = serializers.CharField(source="category.parent.name", read_only=True, default=None)
+    category_parent_name = serializers.CharField(source="category.parent.name", read_only=True, default=None, allow_null=True)
+    slug = serializers.CharField(read_only=True, help_text="URL용 슬러그 (한글 포함)")
 
     # 판매자 정보 - 공개 가능한 정보만 직접 지정
     seller_id = serializers.IntegerField(source="seller.id", read_only=True)
@@ -286,7 +307,7 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
     )
 
     # slug는 선택적 필드 (없으면 name으로 자동 생성)
-    slug = serializers.SlugField(
+    slug = _ProductSlugField(
         max_length=200,
         required=False,
         allow_blank=True,

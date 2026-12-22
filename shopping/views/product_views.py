@@ -44,16 +44,6 @@ class ProductErrorResponseSerializer(drf_serializers.Serializer):
     error = drf_serializers.CharField()
 
 
-class ReviewAddResponseSerializer(drf_serializers.Serializer):
-    """리뷰 작성 응답"""
-
-    id = drf_serializers.IntegerField()
-    rating = drf_serializers.IntegerField()
-    comment = drf_serializers.CharField()
-    user = drf_serializers.CharField()
-    created_at = drf_serializers.DateTimeField()
-
-
 class CategoryTreeItemSerializer(drf_serializers.Serializer):
     """카테고리 트리 아이템"""
 
@@ -334,7 +324,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     @extend_schema(
         request=ProductReviewSerializer,
         responses={
-            201: ReviewAddResponseSerializer,
+            201: ProductReviewSerializer,
             400: ProductErrorResponseSerializer,
         },
         summary="상품 리뷰를 작성한다.",
@@ -378,7 +368,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 - 최대 12개 상품을 반환한다.""",
         tags=["Products"],
     )
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], pagination_class=None)
     def popular(self, request: Request) -> Response:
         # get_queryset 의 review_cnt(서브쿼리)를 그대로 쓴다. 리뷰를 다시 JOIN 해 GROUP BY 하면
         # 서브쿼리 값들이 GROUP BY 키가 되어 리뷰 행마다 다시 계산된다 (상품당 리뷰 2천 개에서 5초)
@@ -396,7 +386,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 - 최대 12개 상품을 반환한다.""",
         tags=["Products"],
     )
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], pagination_class=None)
     def best_rating(self, request: Request) -> Response:
         # popular 와 같은 이유로 서브쿼리 값(avg_rating, review_cnt)을 그대로 쓴다
         best_products = (
@@ -421,7 +411,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 - 재고 적은 순으로 정렬한다.""",
         tags=["Products"],
     )
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], pagination_class=None)
     def low_stock(self, request: Request) -> Response:
         # 판매자 권한 체크
         if not request.user.is_authenticated:
@@ -625,7 +615,7 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
 - 각 카테고리의 상품 개수를 포함한다.""",
         tags=["Categories"],
     )
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], pagination_class=None)
     def tree(self, request: Request) -> Response:
         from django.core.cache import cache
         from mptt.templatetags.mptt_tags import cache_tree_children
