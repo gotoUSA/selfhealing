@@ -66,6 +66,28 @@ DEFAULT_PRODUCT_STOCK = 10
 # ==========================================
 
 
+@pytest.fixture(autouse=True)
+def fresh_toss_confirm_breaker():
+    """결제 승인 서킷은 테스트마다 닫힌 채로, 이 프로세스의 메모리에서 시작한다
+
+    서킷 상태는 프로세스에 남고 Redis 가 있으면 거기에도 남는다. 그대로 두면 네트워크 오류를 흉내 낸
+    테스트들이 서킷을 열어 뒤의 테스트를 막는다.
+    """
+    try:
+        from baldur.adapters.memory.circuit_breaker import InMemoryCircuitBreakerStateRepository
+        from baldur.services.circuit_breaker import CircuitBreakerService
+        from baldur.services.circuit_breaker.convenience import (
+            configure_circuit_breaker_service,
+            reset_circuit_breaker_service,
+        )
+    except ImportError:  # 서킷은 켤 때만 baldur 를 쓴다
+        yield
+        return
+    configure_circuit_breaker_service(CircuitBreakerService(repository=InMemoryCircuitBreakerStateRepository()))
+    yield
+    reset_circuit_breaker_service()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_celery_for_tests():
     """

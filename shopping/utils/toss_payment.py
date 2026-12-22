@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from typing import Any
 
 from django.conf import settings
@@ -8,6 +9,68 @@ from django.conf import settings
 import requests
 
 from ..constants import TOSS_CONFIRM_TIMEOUT
+
+# 결제 승인 서킷의 이름 (Baldur 상태 저장 키, 로그, 지표)
+TOSS_CONFIRM_BREAKER_NAME = "toss_confirm"
+
+
+class _TossConfirmOutage(Exception):
+    """서킷이 실패로 셀 승인 호출 결과 — 응답이 없거나(error) 5xx(response)
+
+    원래 예외를 그대로 넘기지 않는다: Baldur는 예외 문구에 "429"가 있으면 요청 한도로 읽는데,
+    requests 의 연결 오류 문구에는 객체 주소처럼 임의의 숫자가 들어간다.
+    """
+
+    def __init__(
+        self, error: requests.exceptions.RequestException | None = None, response: requests.Response | None = None
+    ) -> None:
+        self.error = error
+        self.response = response
+        super().__init__("토스 결제 승인 응답 없음" if response is None else "토스 결제 승인 서버 오류")
+
+
+def _send_through_breaker(send: Callable[[], requests.Response]) -> requests.Response:
+    """
+    승인 요청을 Baldur 서킷 브레이커를 거쳐 보낸다
+
+    돌려주는 응답과 올리는 네트워크 예외는 send() 를 바로 부른 것과 같다. 다른 것은 서킷이 열려 있을 때뿐이다.
+    재시도와 DLQ 는 켜지 않는다 — 재시도는 Celery 태스크가 하고, 끝내 실패하면 주문을 되돌리므로
+    나중에 다시 실행되면 되돌린 주문의 결제를 승인하게 된다.
+
+    Raises:
+        TossPaymentError: 서킷이 열려 보내지 않음 (NETWORK_ERROR — 호출자의 기존 재시도·롤백 경로를 탄다)
+        requests.exceptions.RequestException: send() 가 올린 예외 그대로
+    """
+    # 서킷을 켰을 때만 불러온다
+    from baldur import protect
+    from baldur.services.circuit_breaker.exceptions import CircuitBreakerOpenError
+
+    def attempt() -> tuple[requests.Response]:
+        try:
+            response = send()
+        except requests.exceptions.RequestException as e:
+            raise _TossConfirmOutage(error=e) from e
+        if response.status_code >= 500:
+            raise _TossConfirmOutage(response=response)
+        # 튜플에 넣어 돌려준다: 응답을 그대로 주면 Baldur 가 상태 코드를 읽어 429 를 실패로 센다.
+        # 4xx 는 토스가 답한 것이므로 장애가 아니다.
+        return (response,)
+
+    try:
+        (response,) = protect(
+            TOSS_CONFIRM_BREAKER_NAME, attempt, circuit_breaker=True, retry=False, dlq=False, timeout=None
+        )
+        return response
+    except _TossConfirmOutage as outage:
+        if outage.response is not None:
+            return outage.response
+        raise outage.error
+    except CircuitBreakerOpenError as e:
+        raise TossPaymentError(
+            code="NETWORK_ERROR",
+            message="네트워크 오류: 토스 장애로 결제 승인 요청을 잠시 보내지 않음",
+            status_code=500,
+        ) from e
 
 
 class TossPaymentClient:
@@ -66,13 +129,16 @@ class TossPaymentClient:
             "amount": int(amount),  # Decimal을 int로 변환
         }
 
-        try:
-            response = requests.post(
+        def send() -> requests.Response:
+            return requests.post(
                 url,
                 json=data,
                 headers=self.headers,
                 timeout=TOSS_CONFIRM_TIMEOUT,
             )
+
+        try:
+            response = _send_through_breaker(send) if settings.TOSS_CONFIRM_CIRCUIT_BREAKER_ENABLED else send()
 
             # 성공 응답 (200)
             if response.status_code == 200:

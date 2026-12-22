@@ -57,3 +57,9 @@ TOSS_SECRET_KEY = os.environ.get("TOSS_SECRET_KEY", "")  # 테스트 시크릿 �
 # 테스트: https://api.tosspayments.com
 # 운영: https://api.tosspayments.com (동일)
 TOSS_BASE_URL = os.environ.get("TOSS_BASE_URL", "https://api.tosspayments.com")
+
+# 결제 승인 호출의 서킷 브레이커 (Baldur). 기본은 꺼짐 — 끄면 baldur 를 불러오지도 않는다.
+# 위 PAYMENT_CIRCUIT_BREAKER_ENABLED(결제 복구 계층의 수동 토글)와는 별개다.
+# 임계값은 Baldur 환경변수(BALDUR_CB_FAILURE_THRESHOLD=5, BALDUR_CB_RECOVERY_TIMEOUT=60 등)로 바꾼다.
+# 상태는 BALDUR_REDIS_URL 에 둔다. 없으면 Baldur 가 REDIS_URL 을 쓴다.
+TOSS_CONFIRM_CIRCUIT_BREAKER_ENABLED = os.environ.get("TOSS_CONFIRM_CIRCUIT_BREAKER_ENABLED", "false").lower() == "true"
