@@ -49,6 +49,10 @@ TOSS_CONFIRM_TIMEOUT = (3, 20)
 TOSS_CONFIRM_SOFT_TIME_LIMIT = 25
 TOSS_CONFIRM_TIME_LIMIT = 30
 
+# 승인 요청의 답을 끝내 받지 못했을 때, 토스에 결제를 조회하기까지 기다리는 시간(초).
+# 우리가 포기한 뒤에 토스가 승인하는 경우가 있어 바로 조회하면 놓친다.
+TOSS_CONFIRM_LOOKUP_DELAY = 30
+
 
 # ==================== Toss 결제 API 에러 코드 분류 ====================
 # 승인 요청이 이미 PG 에 닿았을 수 있는 오류 — 롤백 전에 결제 조회 API 로 실제 상태를 확인한다

@@ -42,6 +42,14 @@ def toss(settings):
             self.end_headers()
             self.wfile.write(data)
 
+        def do_GET(self):
+            """결제 조회: 이 토스는 아무 결제도 모른다"""
+            data = json.dumps({"code": "NOT_FOUND_PAYMENT", "message": "존재하지 않는 결제 정보 입니다."}).encode()
+            self.send_response(404)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def log_message(self, *args):
             pass
 
@@ -146,7 +154,7 @@ def test_failed_calls_are_not_retried_or_parked(toss, breaker_on, monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_blocked_payment_goes_through_retry_and_rollback(toss, breaker_on, product, order):
-    """막힌 결제는 진행 중으로 남지 않는다: 기존 재시도를 다 쓰면 기존 롤백으로 끝나고 재고가 돌아온다"""
+    """막힌 결제는 진행 중으로 남지 않는다: 기존 재시도를 다 쓰면 토스에 조회한 뒤 롤백으로 끝나고 재고가 돌아온다"""
     payment = Payment.objects.create(
         order=order, toss_order_id=str(order.id), amount=order.final_amount, status="in_progress", payment_key="k_blocked"
     )
