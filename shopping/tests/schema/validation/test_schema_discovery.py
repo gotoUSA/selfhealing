@@ -48,8 +48,8 @@ Schemathesis 4.x를 사용하여 OpenAPI 스키마와 실제 API 응답이 일�
    - 400/401/403/404 응답이 일관된 형식인지 확인
 
 8. TestSchemathesisNativeValidation (3 tests)
-   - Schemathesis case.validate_response() 활용
-   - 자동 스키마 검증
+   - 응답이 JSON이고 최상위가 dict/list인지 손으로 확인 (스키마와 대조하지 않음)
+   - 성공 응답을 스키마와 대조하는 테스트는 contract/test_response_conformance.py
 
 9. TestPostEndpointsContract (8 tests)
    - POST 요청의 성공 + 실패 케이스 모두 검증
