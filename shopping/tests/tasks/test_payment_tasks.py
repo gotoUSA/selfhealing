@@ -11,7 +11,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.db.models import F
 
 from shopping.models.order import Order, OrderItem
@@ -21,8 +21,9 @@ from shopping.tasks.payment_tasks import (
     call_toss_confirm_api,
     detect_orphaned_orders,
     finalize_payment_confirm,
+    settle_unanswered_confirm,
 )
-from shopping.constants import TOSS_CONFIRM_TIMEOUT, TOSS_RETRYABLE_ERRORS
+from shopping.constants import TOSS_CONFIRM_LOOKUP_DELAY, TOSS_CONFIRM_TIMEOUT, TOSS_RETRYABLE_ERRORS
 from shopping.tests.factories import TossResponseBuilder
 from shopping.utils.toss_payment import TossPaymentClient, TossPaymentError
 
@@ -319,17 +320,130 @@ class TestConfirmRetryKeepsPaymentInProgress:
         ],
         ids=["retryable_code", "http_5xx"],
     )
-    def test_retries_exhausted_rolls_back(self, mocker, order, in_progress_payment, error):
+    def test_retries_exhausted_waits_for_a_lookup_before_rolling_back(
+        self, mocker, order, in_progress_payment, error
+    ):
         payment = in_progress_payment
         mocker.patch(CONFIRM, side_effect=error)
         rollback = mocker.patch(ROLLBACK_DELAY)
+        settle = mocker.patch.object(settle_unanswered_confirm, "apply_async")
 
         with pytest.raises(TossPaymentError):
             _last_attempt(payment, order)
 
-        rollback.assert_called_once()
+        settle.assert_called_once()
+        assert settle.call_args.kwargs["countdown"] == TOSS_CONFIRM_LOOKUP_DELAY > 0
+        rollback.assert_not_called()
         payment.refresh_from_db()
-        assert payment.status == "aborted"
+        assert payment.status == "in_progress"
+
+
+@pytest.mark.django_db(transaction=True)
+class TestUnansweredConfirmIsSettledByLookup:
+    """승인 재시도를 다 썼을 때: 토스가 승인했으면 완료, 아니면 롤백, 모르면 그대로 둔다
+
+    예전에는 조회 없이 롤백해서, 답만 늦은 결제는 고객 카드가 긁힌 채 주문이 실패했다(가짜 토스 서버로 재현).
+    Celery 가 eager 라 마지막 시도 → 조회 → 마감/롤백이 이어서 실제로 돈다.
+    """
+
+    @pytest.fixture(autouse=True)
+    def no_answer(self, mocker):
+        mocker.patch(CONFIRM, side_effect=TossPaymentError("NETWORK_ERROR", "네트워크 오류", 500))
+
+    def _states(self, payment, order):
+        payment.refresh_from_db()
+        order.refresh_from_db()
+        return payment.status, order.status
+
+    def test_approved_payment_is_finalized(self, mocker, order, in_progress_payment):
+        mocker.patch(LOOKUP, return_value=_done_lookup(order, in_progress_payment))
+        with pytest.raises(TossPaymentError):
+            _last_attempt(in_progress_payment, order)
+        assert self._states(in_progress_payment, order) == ("done", "paid")
+
+    @pytest.mark.parametrize("answer", ["unknown_to_toss", "not_approved"])
+    def test_unapproved_payment_is_rolled_back_with_stock(self, mocker, order, product, in_progress_payment, answer):
+        if answer == "unknown_to_toss":
+            mocker.patch(LOOKUP, side_effect=TossPaymentError("NOT_FOUND_PAYMENT", "존재하지 않는 결제", 404))
+        else:
+            mocker.patch(LOOKUP, return_value={**_done_lookup(order, in_progress_payment), "status": "IN_PROGRESS"})
+        product.refresh_from_db()
+        stock = product.stock
+        with pytest.raises(TossPaymentError):
+            _last_attempt(in_progress_payment, order)
+        assert self._states(in_progress_payment, order) == ("aborted", "payment_failed")
+        product.refresh_from_db()
+        assert product.stock == stock + 1
+
+    def test_failed_lookup_neither_finalizes_nor_rolls_back(self, mocker, order, in_progress_payment):
+        """조회까지 끝내 실패하면 승인 여부를 모른다 — 롤백하지 않고 사람에게 알린다"""
+        mocker.patch(LOOKUP, side_effect=TossPaymentError("NETWORK_ERROR", "네트워크 오류", 500))
+        notify = mocker.patch(NOTIFY_DELAY)
+        payment = in_progress_payment
+        result = settle_unanswered_confirm.apply(
+            args=[payment.payment_key, order.id, int(payment.amount), str(order.id), "NETWORK_ERROR", "x", "재시도 초과"],
+            retries=settle_unanswered_confirm.max_retries,
+            throw=False,
+        )
+        assert result.failed()
+        assert self._states(payment, order) == ("in_progress", "confirmed")
+        assert notify.call_args.kwargs["severity"] == "critical"
+
+    def _settle(self, payment, order, retries=0):
+        return settle_unanswered_confirm.apply(
+            args=[payment.payment_key, order.id, int(payment.amount), str(order.id), "NETWORK_ERROR", "x", "재시도 초과"],
+            retries=retries,
+            throw=False,
+        )
+
+    @pytest.mark.parametrize("order_status, expected", [("confirmed", ("done", "paid")), ("canceled", ("done", "canceled"))])
+    def test_approved_payment_is_recorded_even_if_the_customer_gave_up_meanwhile(
+        self, mocker, order, in_progress_payment, order_status, expected
+    ):
+        """기다리는 동안 결제창을 닫거나(aborted) 주문까지 취소해도, 토스가 청구했으면 결제는 done 으로 남는다"""
+        Payment.objects.filter(pk=in_progress_payment.pk).update(status="aborted")
+        Order.objects.filter(pk=order.pk).update(status=order_status)
+        mocker.patch(LOOKUP, return_value=_done_lookup(order, in_progress_payment))
+        self._settle(in_progress_payment, order)
+        assert self._states(in_progress_payment, order) == expected
+
+    def test_webhook_finishing_during_the_lookup_is_not_overwritten(self, mocker, order, in_progress_payment):
+        """조회 응답은 '승인 전'인데 그 사이 웹훅이 완료 처리 → 완료를 aborted 로 덮지 않는다"""
+
+        def lookup(*args, **kwargs):
+            Payment.objects.filter(pk=in_progress_payment.pk).update(status="done")
+            Order.objects.filter(pk=order.pk).update(status="paid")
+            return {**_done_lookup(order, in_progress_payment), "status": "IN_PROGRESS"}
+
+        mocker.patch(LOOKUP, side_effect=lookup)
+        result = self._settle(in_progress_payment, order)
+        assert result.get()["status"] == "skipped"
+        assert self._states(in_progress_payment, order) == ("done", "paid")
+
+    def test_lookup_hitting_the_time_limit_is_retried_then_escalated(self, mocker, order, in_progress_payment):
+        mocker.patch(LOOKUP, side_effect=SoftTimeLimitExceeded())
+        notify = mocker.patch(NOTIFY_DELAY)
+        retry = mocker.patch.object(settle_unanswered_confirm, "retry", side_effect=Retry())
+        assert self._settle(in_progress_payment, order).state == "RETRY"
+        retry.assert_called_once()
+        notify.assert_not_called()
+        assert self._settle(in_progress_payment, order, retries=settle_unanswered_confirm.max_retries).failed()
+        notify.assert_called_once()
+        assert notify.call_args.kwargs["severity"] == "critical"
+        assert self._states(in_progress_payment, order) == ("in_progress", "confirmed")
+
+    def test_payment_settled_meanwhile_is_left_alone(self, mocker, order, in_progress_payment):
+        """기다리는 동안 웹훅이 결제를 끝냈으면 조회도 롤백도 하지 않는다"""
+        payment = in_progress_payment
+        Payment.objects.filter(pk=payment.pk).update(status="done")
+        Order.objects.filter(pk=order.pk).update(status="paid")
+        lookup = mocker.patch(LOOKUP)
+        result = settle_unanswered_confirm(
+            payment.payment_key, order.id, int(payment.amount), str(order.id), "NETWORK_ERROR", "x", "재시도 초과"
+        )
+        assert result["status"] == "skipped"
+        lookup.assert_not_called()
+        assert self._states(payment, order) == ("done", "paid")
 
 
 @pytest.mark.django_db(transaction=True)

@@ -11,6 +11,7 @@ from django.db.models import F
 from ..constants import (
     LOCK_CONTENTION_CRITICAL_THRESHOLD,
     LOCK_CONTENTION_WARNING_THRESHOLD,
+    TOSS_CONFIRM_LOOKUP_DELAY,
     TOSS_CONFIRM_SOFT_TIME_LIMIT,
     TOSS_CONFIRM_TIME_LIMIT,
     TOSS_CONFIRM_TIMEOUT,
@@ -65,6 +66,7 @@ def _reconcile_confirmed_payment(
     amount: int,
     error: TossPaymentError,
     toss_order_id: str | None = None,
+    unknown_is_unapproved: bool = False,
 ) -> dict | None:
     """
     "이미 처리된 결제" 오류를 받았을 때 결제 조회 API 로 실제 상태를 확인한다 (PG 대사)
@@ -72,6 +74,10 @@ def _reconcile_confirmed_payment(
     우리 승인 요청이 토스에 닿았는데 응답만 잃은 경우(타임아웃), 재시도는 ALREADY_PROCESSED_PAYMENT 를
     받는다. 이때 롤백하면 고객 카드는 긁혔는데 우리 DB 는 실패로 남는다(고아 결제). 그래서 롤백 전에
     조회 API 로 확인하고, 승인 완료(DONE) 이며 주문번호·금액이 일치하면 그 응답을 승인 응답 대신 돌려준다.
+
+    Args:
+        unknown_is_unapproved: 토스가 모르는 결제(404)를 승인 아님으로 본다. 승인 요청이 토스에 닿지 않았을 수
+            있는 호출자만 켠다 — "이미 처리됨"을 받은 뒤의 404 는 앞뒤가 맞지 않으므로 조회 실패로 둔다
 
     Returns:
         승인이 확인되면 조회 응답 (finalize_payment_confirm 이 그대로 받을 수 있는 형식), 아니면 None
@@ -85,6 +91,9 @@ def _reconcile_confirmed_payment(
     try:
         payment_data = toss_client.get_payment(payment_key, timeout=TOSS_CONFIRM_TIMEOUT)
     except TossPaymentError as lookup_error:
+        if unknown_is_unapproved and lookup_error.status_code == 404:
+            logger.error(f"토스가 모르는 결제 (승인 요청이 닿지 않음), 롤백 진행: order_id={order_id}")
+            return None
         logger.error(f"결제 조회 실패: order_id={order_id}, error={lookup_error.code} - {lookup_error.message}")
         retry_unless_exhausted(task, lookup_error)
         logger.critical(
@@ -244,8 +253,7 @@ def call_toss_confirm_api(self, payment_key: str, order_id: int, amount: int, to
             logger.warning(f"재시도 가능 오류, 재시도: {e.code}")
             retry_unless_exhausted(self, e)
             logger.error(f"최대 재시도 횟수 초과: order_id={order_id}")
-            _mark_confirm_aborted(order_id)
-            rollback_payment_failure.delay(order_id, f"결제 실패 (재시도 초과): {e.message}")
+            _settle_unanswered_confirm_later(payment_key, order_id, amount, toss_order_id, e, "재시도 초과")
             raise
 
         # 3. HTTP 5xx 오류는 재시도
@@ -253,8 +261,7 @@ def call_toss_confirm_api(self, payment_key: str, order_id: int, amount: int, to
             logger.warning(f"서버 오류, 재시도: {e.code}")
             retry_unless_exhausted(self, e)
             logger.error(f"최대 재시도 횟수 초과 (서버 오류): order_id={order_id}")
-            _mark_confirm_aborted(order_id)
-            rollback_payment_failure.delay(order_id, f"결제 실패 (서버 오류 재시도 초과): {e.message}")
+            _settle_unanswered_confirm_later(payment_key, order_id, amount, toss_order_id, e, "서버 오류 재시도 초과")
             raise
 
         # 4. 그 외 4xx 오류는 롤백 후 재시도 안 함
@@ -262,6 +269,98 @@ def call_toss_confirm_api(self, payment_key: str, order_id: int, amount: int, to
         _mark_confirm_aborted(order_id)
         rollback_payment_failure.delay(order_id, f"결제 실패: {e.message}")
         raise
+
+
+def _settle_unanswered_confirm_later(
+    payment_key: str, order_id: int, amount: int, toss_order_id: str, error: TossPaymentError, reason: str
+) -> None:
+    """승인 재시도를 다 썼지만 승인 여부를 모르는 결제 — 바로 롤백하지 않고 잠시 뒤 조회해서 정한다
+
+    그때까지 결제는 in_progress 로 둔다.
+    """
+    settle_unanswered_confirm.apply_async(
+        args=[payment_key, order_id, amount, toss_order_id, error.code, error.message, reason],
+        countdown=TOSS_CONFIRM_LOOKUP_DELAY,
+    )
+
+
+@shared_task(
+    bind=True,
+    name="shopping.tasks.payment_tasks.settle_unanswered_confirm",
+    queue="external_api",
+    max_retries=3,
+    # 조회가 실패했을 때 (0~10초, 0~20초, 0~40초)
+    retry_backoff=10,
+    retry_backoff_max=60,
+    retry_jitter=True,
+    time_limit=TOSS_CONFIRM_TIME_LIMIT,
+    soft_time_limit=TOSS_CONFIRM_SOFT_TIME_LIMIT,
+    acks_late=True,
+)
+def settle_unanswered_confirm(
+    self,
+    payment_key: str,
+    order_id: int,
+    amount: int,
+    toss_order_id: str,
+    error_code: str,
+    error_message: str,
+    reason: str,
+) -> dict:
+    """
+    답을 받지 못한 승인을 토스 조회로 확인해 끝낸다: 승인됐으면 결제 마감, 아니면 롤백
+
+    승인 태스크 안에서 하지 않는 이유: 승인 요청이 HTTP 타임아웃까지 간 뒤에 조회하면 태스크 시간 제한을 넘긴다.
+    조회도 끝내 실패하면 롤백하지 않고 in_progress 로 남긴다 (_reconcile_confirmed_payment 의 정책).
+
+    Returns:
+        처리 결과 (status: finalizing / rolled_back / skipped)
+    """
+    # aborted 도 조회한다: 기다리는 동안 고객이 결제창을 닫으면 aborted 가 되지만 토스는 승인했을 수 있다
+    unsettled = ("in_progress", "aborted")
+    payment = Payment.objects.select_related("order").get(order_id=order_id)
+    if (
+        payment.status not in unsettled
+        or payment.payment_key != payment_key
+        or payment.order.status == "payment_failed"
+    ):
+        logger.info(f"이미 정리된 결제, 조회 생략: order_id={order_id}, status={payment.status}")
+        return {"status": "skipped", "order_id": order_id}
+
+    try:
+        confirmed_payment = _reconcile_confirmed_payment(
+            self,
+            TossPaymentClient(),
+            payment_key,
+            order_id,
+            amount,
+            TossPaymentError(error_code, error_message),
+            toss_order_id=toss_order_id,
+            unknown_is_unapproved=True,
+        )
+    except SoftTimeLimitExceeded as e:
+        # HTTP 타임아웃은 읽기마다 새로 세므로, 답이 조금씩 오면 태스크 시간 제한이 먼저 온다
+        logger.error(f"결제 조회 시간 제한 초과: order_id={order_id}")
+        retry_unless_exhausted(self, e)
+        logger.critical(f"결제 조회 시간 초과 재시도 소진 — 승인 여부 미확인, 수동 대사 필요: order_id={order_id}")
+        notify_payment_failure.delay(
+            order_id,
+            "reconcile_failed",
+            details="조회 API 시간 제한 초과가 재시도까지 반복 — 승인 여부 미확인",
+            severity="critical",
+        )
+        raise
+
+    if confirmed_payment is not None:
+        finalize_payment_confirm.delay(confirmed_payment, payment.id, payment.order.user_id)
+        return {"status": "finalizing", "order_id": order_id}
+
+    # 조회하는 사이 웹훅이 결제를 완료했으면 덮어쓰지 않는다
+    if not Payment.objects.filter(pk=payment.pk, status__in=unsettled).update(status="aborted"):
+        logger.warning(f"조회하는 사이 정리된 결제, 롤백 생략: order_id={order_id}")
+        return {"status": "skipped", "order_id": order_id}
+    rollback_payment_failure.delay(order_id, f"결제 실패 ({reason}): {error_message}")
+    return {"status": "rolled_back", "order_id": order_id}
 
 
 @shared_task(
