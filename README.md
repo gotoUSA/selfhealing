@@ -7,15 +7,13 @@
 ![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)
 ![Celery](https://img.shields.io/badge/Celery-5.5-37814A?logo=celery&logoColor=white)
 
-토스페이먼츠 결제, JWT와 소셜 로그인, 포인트, 비동기 주문 처리가 있는 Django REST API. 2025년 8월부터 12월까지 만든 개인 프로젝트다.
-
-**이 레포 이름이 `selfhealing`인 이유**: 결제 흐름을 만들다가 "결제가 실패하면 이 주문은 어떻게 되나"를 파기 시작했고, 그 답(서킷 브레이커, 재시도, 실패 요청 보관과 재실행)을 이 레포 안에서 직접 구현했다. 2025년 12월 그 계층을 독립 패키지로 떼어 냈고(따로따로 있던 것들을 합치면 제품이 되겠다고 봤다), 2026년 3월 별도 레포로 옮긴 뒤 [baldurhq/baldur](https://github.com/baldurhq/baldur)가 됐다. 이 레포에는 쇼핑몰과, 라이브러리가 되기 전의 결제 복구 코드(`shopping/services/payment_recovery_service.py`, 첫 커밋 2025-12-08)가 남아 있다.
+토스페이먼츠 결제, JWT와 소셜 로그인, 포인트, 비동기 주문 처리가 있는 Django REST API. 2025년 8월부터 12월까지 만든 개인 프로젝트다. 레포 이름이 `selfhealing`인 이유는 [결제 복구 계층에 대해](#결제-복구-계층에-대해)에 적었다.
 
 ---
 
 ## 설계 결정
 
-결정마다 풀려던 문제, 비교한 다른 방법, 감수한 것을 적었다.
+비교와 분석, 구현은 Claude로 했고, 주요 설계안의 선택과 검증 방법은 내가 정했다. 결정마다 풀려던 문제, 비교한 다른 방법, 감수한 것을 적었다. 비교에는 나중에 측정하고 정리한 것도 있다.
 
 **1. 결제 승인을 트랜잭션 밖 Celery 작업으로 옮겼다**
 - 문제: 결제사 응답을 기다리는 동안 DB 락을 잡고 있어, 응답이 8초 늦으면 같은 결제의 중복 요청이 5초 가까이 기다렸다. 지금은 0.05초에 거절한다([측정](docs/measurements/payment-confirm.ko.md)).
@@ -25,7 +23,7 @@
 **2. 주문의 상품 행을 상품 ID 순으로 잠근다**
 - 문제: 두 주문이 같은 상품들을 반대 순서로 잠그면 데드락이 났다. 같은 조건으로 20번씩 돌려 데드락이 9번에서 0번으로 줄었다([측정](docs/measurements/order-deadlock.ko.md)).
 - 다른 방법: 재시도에 맡기면 결국 성공하지만 주문 확정이 약 11초 늦어진다. 주문 전체를 락 하나로 묶으면 겹치는 상품이 없는 주문까지 기다린다(측정하지 않고 구조로 비교).
-- 감수한 것: 상품 행을 잠그는 코드가 모두 같은 순서를 지켜야 한다. 반품과 교환은 아직 그렇지 않다([알려진 한계](#알려진-한계)).
+- 감수한 것: 상품 행을 잠그는 코드가 모두 같은 순서를 지켜야 한다. 교환과 환불은 그렇지 않아서, 교환과 주문을 동시에 10번 돌려 보니 6번 데드락이 났다(로컬). 같은 순서로 고쳤고 테스트로 확인한다(`shopping/tests/integration/test_return_concurrency.py`).
 
 **3. 상품 목록의 집계를 JOIN에서 상관 서브쿼리로 바꿨다**
 - 문제: 리뷰와 찜을 함께 JOIN해 행이 64만 개로 불어났고, 같은 상품이 두 번 나왔다. 요청 하나가 1.3초에서 36ms가 됐다([측정](docs/measurements/product-list-query.ko.md)).
@@ -48,7 +46,7 @@
 
 | 주제 | 위치 | 한 줄 |
 |---|---|---|
-| 재고 차감 동시성 | `shopping/services/order_service.py` `_create_order_items_and_decrease_stock` | 행 락과 `F("stock") - qty`로 검사와 갱신을 DB 안에서 처리. 재고 1개에 스레드 N개 → 성공 정확히 1 (`tests/integration/test_order_concurrency.py`) |
+| 재고 차감 동시성 | `shopping/services/order_service.py` `_create_order_items_and_decrease_stock` | 행 락을 잡은 채 재고를 검사하고 `F("stock") - qty`로 차감. 재고 1개에 스레드 N개 → 성공 정확히 1 (`tests/integration/test_order_concurrency.py`) |
 | 웹훅 진위와 멱등성 | `shopping/webhooks/toss_webhook_view.py`, `shopping/services/toss_webhook_service.py` | Redis 키는 빠른 필터, 실제 보장은 Payment 행 락과 `is_paid` 검사. 승인 응답과 웹훅의 순서가 뒤바뀌어도 한 번만 처리 (`test_confirm_webhook_race.py`) |
 | 결제 승인 | `shopping/services/payment_service.py` `confirm_payment_sync`, `confirm_payment_async` | 락을 잡은 채 토스를 부르는 버전과 커밋 뒤 Celery로 넘기는 버전이 같은 파일에 있다. 승인 API는 async를 쓴다 |
 | 주문 생성과 발행 시점 | `shopping/services/order_service.py` `create_order_hybrid` | 주문 한 행만 저장하고 커밋 뒤에 발행. 재고와 포인트는 워커가 처리하고, 두 번 받아도 한 번만 처리 (`shopping/tests/tasks/test_order_republish.py`) |
@@ -70,7 +68,7 @@
 - **주문, 반품**: 주문 생성(동기/비동기 두 경로), 취소 시 재고와 판매량 복구, 미결제 주문은 30분(`ORDER_PAYMENT_TIMEOUT_MINUTES`) 뒤 자동 취소와 재고 반환, 반품 요청
 - **포인트**: 등급별 적립률, FIFO 사용과 만료, 만료 예정 알림
 - **비동기**: Celery 큐 6개(`external_api`, `payment_critical`, `order_processing`, `points`, `notifications`, `default`)와 워커 2종(외부 API 전용 / 나머지), Beat 스케줄(포인트 만료, 미결제 주문 만료, 미인증 계정 정리, 고아 주문 감지 등)
-- **운영**: OpenAPI(drf-spectacular), Prometheus 메트릭, Docker Compose(Grafana 스택 포함), Locust 부하 테스트(`load_tests/`), 카오스 주입(`shopping/chaos/`: 결제 승인 뒤 부분 실패, PG 승인 후 DB 실패 같은 고장을 일부러 만들어 복구 경로를 시험)
+- **운영**: OpenAPI(drf-spectacular, 엔드포인트 116개), Prometheus 메트릭, Docker Compose(Grafana 스택 포함), Locust 부하 테스트(`load_tests/`), 카오스 주입(`shopping/chaos/`: 결제 승인 뒤 부분 실패, PG 승인 후 DB 실패 같은 고장을 일부러 만들어 복구 경로를 시험)
 
 ## 구조
 
@@ -78,7 +76,7 @@
 shopping/
 ├── models/        # User, Product, Category, Cart, Order, Payment, PointHistory, Return, ... (22개)
 ├── services/      # 비즈니스 로직 (order, payment, toss_webhook, point, cart, return, social_auth, token, ...)
-├── views/         # DRF 뷰 (62개 엔드포인트)
+├── views/         # DRF 뷰
 ├── serializers/
 ├── tasks/         # Celery 태스크 (payment, order, email, cleanup, point)
 ├── webhooks/      # 토스 웹훅 진입점 (결제 조회로 진위 확인 → 상태별 디스패치)
@@ -140,7 +138,7 @@ Docker 없이 돌리려면 PostgreSQL 15와 Redis 7을 띄우고 `pip install -e
 pytest shopping/tests/ --reuse-db -n 6 --dist loadscope
 
 # 동시성 불변식만 (스레드 + 실제 DB)
-pytest shopping/tests/integration/test_order_concurrency.py shopping/tests/integration/test_confirm_webhook_race.py -n 0
+pytest shopping/tests/integration/test_order_concurrency.py shopping/tests/integration/test_return_concurrency.py shopping/tests/integration/test_confirm_webhook_race.py -m concurrency -n 0 --no-cov
 ```
 
 ```
@@ -158,6 +156,8 @@ shopping/tests/
 
 ## 결제 복구 계층에 대해
 
+**이 레포 이름이 `selfhealing`인 이유**: 결제 흐름을 만들다가 "결제가 실패하면 이 주문은 어떻게 되나"를 파기 시작했고, 그 답(서킷 브레이커, 재시도, 실패 요청 보관과 재실행)을 이 레포 안에서 직접 구현했다. 2025년 12월 그 계층을 독립 패키지로 떼어 냈고(따로따로 있던 것들을 합치면 제품이 되겠다고 봤다), 2026년 3월 별도 레포로 옮긴 뒤 [baldurhq/baldur](https://github.com/baldurhq/baldur)가 됐다. 이 레포에는 쇼핑몰과, 라이브러리가 되기 전의 결제 복구 코드(`shopping/services/payment_recovery_service.py`, 첫 커밋 2025-12-08)가 남아 있다.
+
 이 레포는 원래 결제 복구 라이브러리(서킷 브레이커, DLQ, 재실행, 감사)를 `selfhealing`이라는 이름의 pip 패키지로 붙여 썼다. 그 패키지는 이 레포에서 추출된 뒤 `baldur`로 개명됐고, 여기 남은 통합 코드는 개명 전 API를 쓴다. 그래서:
 
 - 라이브러리는 **선택 의존성**이다. `myproject/settings/base.py`의 `SELFHEALING_AVAILABLE`이 설치 여부를 보고 앱, 예외 핸들러, URL, Beat 스케줄을 붙이거나 뺀다. 없어도 쇼핑몰은 그대로 동작한다.
@@ -170,7 +170,7 @@ shopping/tests/
 **남아 있는 것**
 
 - **결제 취소는 PG 취소 성공 뒤 DB 갱신이 실패할 수 있다**: 취소 API를 트랜잭션 안에서 부르기 때문이다. 예상 밖의 DB 오류가 나면 토스는 취소, 우리는 `paid`로 남고, 뒤이어 오는 토스 취소 웹훅이 맞춘다. 근본 해결은 외부 호출 결과를 먼저 기록하는 outbox 테이블인데, 이벤트 테이블을 새로 들이는 설계 변경이라 이 레포에서는 하지 않았다.
-- **교환과 테스트 결제 경로에는 데드락 가능성이 남아 있다**: 테스트 결제 페이지의 동기 승인 중에 주문을 취소하는 경우(결제 행과 주문 행)와, 교환과 주문이 같은 상품들을 동시에 잠그는 경우(상품 행)다. 둘 다 코드로만 확인했고 재현하지 않았다. 결제, 주문 순서와 상품 ID 순서로 모든 경로를 맞추면 된다.
+- **데드락 가능성이 두 곳에 남아 있다**: 테스트 결제 페이지의 동기 승인 중에 주문을 취소하는 경우(결제 행과 주문 행)와, 한 회원의 환불과 포인트를 쓴 새 주문이 같은 상품으로 겹치는 경우(회원 행과 상품 행)다. 둘 다 코드로만 확인했고 재현하지 않았다. 환불에서 상품을 먼저 잠그면 토스 응답을 기다리는 동안 상품 락까지 잡게 되므로, 토스 호출을 트랜잭션 밖으로 옮기는 것이 먼저다.
 - **적립 포인트가 맞지 않는 경우가 셋 있다**: ① 결제를 커밋한 뒤 적립 태스크를 보내기 전에 워커가 죽으면 적립이 빠진다. ② 결제 전에 회원 등급이 바뀌면 승인 경로에 따라 적립률이 다르다. ③ 고객이 이미 쓴 적립 포인트는 토스 취소 웹훅이 와도 회수하지 못하고 로그로 남긴다. ①과 ②는 코드로만 확인했고, 적립 태스크를 다시 보내고 주문 때 저장한 적립률을 읽으면 된다. ③은 음수 잔액이나 청구를 허용할지 정해야 하는 정책 문제다.
 - **Redis가 멈추면 캐시를 쓰지 않는 API까지 500을 반환하고, 헬스 체크는 200이다**: 전역 속도 제한 카운터가 Redis에 있기 때문이다(Redis 컨테이너를 멈춰 확인). 캐시 오류를 무시하면 장애 동안 로그인 제한이 풀리므로 어느 쪽을 택할지는 정책 문제이고, 헬스 체크는 Redis도 확인해야 한다.
 - **부하는 상품 목록 하나만 로컬에서 측정했다**: 상품 2만 개, 동시 요청 10개로 10분 동안 p95 6.1초 → 170ms, p99 6.9초 → 280ms, 처리량 초당 2.4건 → 136건. PC 한 대에서 개발 설정으로 잰 전후 비교라 운영 수치가 아니고, 다른 API는 측정하지 않았다.
@@ -182,7 +182,7 @@ shopping/tests/
 
 ## 개발 노트
 
-Claude(Anthropic)와 함께 만들었다. 구조 설계, 토스 결제와 웹훅 처리, Celery 구성, 테스트 작성에 AI를 썼고, 무엇을 만들지, 어디까지 만들지, 설계 판단과 검증 방법, 알려진 한계를 어떻게 볼지는 내가 결정했다. 결제 실패 질문에서 시작해 라이브러리를 만들고 출시하고 접기까지의 과정은 [POSTMORTEM](https://github.com/baldurhq/baldur/blob/main/POSTMORTEM.ko.md)에 있다.
+Claude(Anthropic)와 함께 만들었다. 설계안의 비교와 분석, 코드와 테스트 작성은 Claude로 했고, 무엇을 만들지, 어디까지 만들지, 주요 설계안의 선택과 검증 방법, 알려진 한계를 어떻게 볼지는 내가 정했다. 결제 실패 질문에서 시작해 라이브러리를 만들고 출시하고 접기까지의 과정은 [POSTMORTEM](https://github.com/baldurhq/baldur/blob/main/POSTMORTEM.ko.md)에 있다.
 
 2026년 9월에 이 레포를 다시 열어 실제 환경에 붙여 검증했다. 토스 테스트 상점에 실제 결제와 웹훅을 보내고, Celery 워커를 실제로 띄워 동시 주문, 재배달, 워커 강제 종료를 돌리고, API마다 행 수를 바꿔 가며 쿼리 수를 셌다. 찾은 결함은 옛 코드에서 먼저 실패하는 테스트를 쓰고 고쳤고(2026-09-20~26 커밋), 고치지 않은 것은 [알려진 한계 문서](docs/known-limitations.ko.md)에 이유와 함께 적었다. 2026년 12월에는 OpenAPI 스키마의 엔드포인트 116개 중 103개를 로컬에서 흐름 순서대로 불러 봤다(주문, 결제 요청과 실패, 포인트 결제, 반품 승인과 거절, 남의 자원과 익명 접근, refresh 토큰 재사용). 외부로 나가는 소셜 로그인과 토스 승인, 취소, 설정으로 꺼 둔 메모리 실험용은 뺐다. 5xx는 없었고, 새로 보인 세 가지 중 리뷰 구매 확인과 익명 장바구니는 알려진 한계 문서에 적었다. 이어서 성공 응답을 OpenAPI 문서와 대조하는 테스트(`shopping/tests/schema/contract/test_response_conformance.py`)를 더했다. 문서와 다르던 곳 중 문서 선언이 틀린 곳은 문서를 고쳤고, 응답이 틀린 곳(204에 담던 본문, 비회원 장바구니에서 빠지던 사용자 키, 숫자로 나가던 반품 금액, 일부만 반환하던 답변 수정 응답)은 응답을 고쳤다.
 

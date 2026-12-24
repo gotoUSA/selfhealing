@@ -4,7 +4,7 @@
 
 | 주제 | 위치 | 한 줄 |
 |---|---|---|
-| 재고 차감 동시성 | `shopping/services/order_service.py` `_create_order_items_and_decrease_stock` | `select_for_update` 행 락 + `F("stock") - qty`로 검사와 갱신을 DB 안에서, 상품 ID 순으로 잠가 다품목 주문끼리의 데드락 방지. 재고 1개에 스레드 N개 → 성공 정확히 1 (`tests/integration/test_order_concurrency.py`) |
+| 재고 차감 동시성 | `shopping/services/order_service.py` `_create_order_items_and_decrease_stock` | `select_for_update` 행 락을 잡은 채 재고를 검사하고 `F("stock") - qty`로 차감, 상품 ID 순으로 잠가 다품목 주문끼리의 데드락 방지. 재고 1개에 스레드 N개 → 성공 정확히 1 (`tests/integration/test_order_concurrency.py`) |
 | 웹훅 진위와 멱등성 | `shopping/webhooks/toss_webhook_view.py`, `shopping/services/toss_webhook_service.py` `handle_payment_done` | 토스 결제 웹훅엔 서명이 없어 본문을 믿지 않고 `paymentKey`로 결제 조회 API를 다시 불러 그 응답으로 처리(`test_webhook_authenticity.py`). 그 위에 Redis TTL 60초(빠른 필터. 키는 커밋 뒤에만 `cache.add`로 넣어 롤백된 처리는 흔적을 안 남긴다, `test_webhook_l1_marking.py`) → Payment 행 락 + `is_paid` 검사(진짜 보장) → Order 상태 검사. confirm 응답과 웹훅의 순서가 뒤바뀌어도 한 번만 처리 (`test_confirm_webhook_race.py`) |
 | 결제 승인: 외부 API를 트랜잭션 밖으로 | `shopping/services/payment_service.py` `confirm_payment_sync` vs `confirm_payment_async` | 같은 파일에 두 버전. sync는 행 락을 쥔 채 결제사 HTTP를 기다리고(커넥션과 워커가 묶임), async는 `in_progress`로 바꾸고 커밋한 뒤 Celery 체인(`external_api` 큐 → `payment_critical` 큐)으로 넘긴다. 뷰는 async를 쓴다 |
 | 트랜잭션 범위와 Celery 발행 시점 | `order_service.py` `create_order_hybrid` | Order 한 행만 짧은 트랜잭션으로 만들고 **커밋 뒤에** `.delay()`. 워커는 다시 행 락을 잡고 재고와 포인트를 처리, 실패 시 `failed` + 재고 복구. 커밋 뒤 발행이 실패하거나 워커가 메시지를 잃어 한 번도 처리되지 못한 주문(`pending`, 항목 0개)은 2분마다 도는 `republish_stalled_orders`가 5분 뒤 다시 발행하고, 결제 만료 시간까지 안 되면 실패로 닫고 장바구니를 복구한다. 주문 행 자체가 "아직 처리되지 않은 메시지" 표시다. 태스크는 `acks_late`라 처리 중 워커 프로세스가 죽으면 곧바로 재배달되고, 행 락 + `pending` 재검사로 두 번 와도 한 번만 처리 (`shopping/tests/tasks/test_order_republish.py`) |
