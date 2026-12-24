@@ -476,7 +476,8 @@ class ReturnService:
         payment = Payment.objects.select_for_update().filter(order_id=return_obj.order_id).first()
         order = Order.objects.select_for_update().get(pk=return_obj.order_id)
         user = get_user_model().objects.select_for_update().get(pk=return_obj.user_id)
-        return_items = list(return_obj.return_items.select_related("order_item__product"))
+        # 데드락 방지: 아래 재고 복구가 주문과 같은 상품 ID 순으로 상품을 잠그게 한다
+        return_items = list(return_obj.return_items.select_related("order_item__product").order_by("order_item__product_id"))
 
         # 2. 금액 나누기 — 이전에 끝난 반품까지의 누적과 이번 반품을 더한 누적의 차이
         goods_total = order.total_amount
@@ -648,41 +649,44 @@ class ReturnService:
         if return_obj.status != "received":
             raise ValueError("반품 도착 상태에서만 교환 처리할 수 있습니다.")
 
-        # 1. 교환 상품 재고 확인 및 차감 (락 획득)
-        if return_obj.exchange_product:
-            # select_for_update로 동시성 제어 (Race Condition 방지)
-            exchange_product = Product.objects.select_for_update().get(pk=return_obj.exchange_product.pk)
+        # 1. 보낼 상품과 돌려받은 상품을 상품 ID 순으로 한 번에 잠근다
+        # (데드락 방지: 주문이 상품을 잠그는 순서와 같다)
+        return_items = list(return_obj.return_items.select_related("order_item"))
+        product_ids = {item.order_item.product_id for item in return_items} | {return_obj.exchange_product_id}
+        products = {
+            product.pk: product
+            for product in Product.objects.select_for_update().filter(pk__in=product_ids - {None}).order_by("pk")
+        }
 
+        # 2. 교환 상품 재고 확인 및 차감
+        exchange_product = products.get(return_obj.exchange_product_id)
+        if exchange_product:
             # 재고 부족 시 에러 (완료 시점에 최종 확인)
             if exchange_product.stock < 1:
                 raise ValueError(
                     f"교환 상품({exchange_product.name})의 재고가 부족합니다. " "환불로 전환하거나 재입고를 기다려주세요."
                 )
 
-            # 교환 상품 재고 감소
             exchange_product.stock -= 1
             exchange_product.save(update_fields=["stock"])
 
-        # 2. 반품 상품 재고 증가 (성능 최적화: N+1 쿼리 방지)
-        return_items = return_obj.return_items.select_related("order_item__product").all()
-
+        # 3. 반품 상품 재고 증가
         for return_item in return_items:
-            if return_item.order_item.product:
-                # 반품 상품도 락 획득하여 재고 증가
-                product = Product.objects.select_for_update().get(pk=return_item.order_item.product.pk)
+            product = products.get(return_item.order_item.product_id)
+            if product:
                 product.stock += return_item.quantity
                 product.save(update_fields=["stock"])
 
-        # 3. 교환 상품 송장번호 저장
+        # 4. 교환 상품 송장번호 저장
         return_obj.exchange_tracking_number = exchange_tracking_number
         return_obj.exchange_shipping_company = exchange_shipping_company
 
-        # 4. 상태 변경
+        # 5. 상태 변경
         return_obj.status = "completed"
         return_obj.completed_at = timezone.now()
         return_obj.save()
 
-        # 5. 알림 발송
+        # 6. 알림 발송
         from shopping.models import Notification
 
         Notification.objects.create(

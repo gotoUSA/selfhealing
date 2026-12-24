@@ -14,6 +14,8 @@ Test Categories:
         - 수령 확인 동시 요청
     C. Scale Tests:
         - 동일 사용자 다중 환불 동시 처리
+    D. Lock Order Tests (락 순서):
+        - 교환과 환불도 주문과 같은 상품 ID 순으로 상품을 잠그는지
 
 Concurrency Control:
     - select_for_update - Return 행 단위 락
@@ -23,20 +25,25 @@ Concurrency Control:
 실제 대규모 동시성 테스트는 Locust를 사용하세요.
 """
 
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.db import connection
+from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
 import pytest
 
 from shopping.models.point import PointHistory
+from shopping.models.product import Product
 from shopping.models.return_request import Return
+from shopping.services.order_service import OrderService
 from shopping.services.return_service import ReturnService
 from shopping.tests.factories import (
+    CartFactory,
     OrderFactory,
     OrderItemFactory,
     PaymentFactory,
@@ -603,3 +610,204 @@ class TestDifferentReturnsConcurrency:
         # cancel_deduct 이력 2개
         cancel_count = PointHistory.objects.filter(user=user, type="cancel_deduct").count()
         assert cancel_count == 2
+
+
+# =============================================================================
+# D. 락 순서 테스트 (Lock Order Tests)
+# =============================================================================
+
+
+def _exchange(return_id: int) -> None:
+    ReturnService.complete_exchange(
+        Return.objects.get(id=return_id),
+        exchange_tracking_number="123456789012",
+        exchange_shipping_company="CJ대한통운",
+    )
+
+
+def _refund(return_id: int) -> None:
+    ReturnService.complete_refund(Return.objects.get(id=return_id))
+
+
+def _received_exchange(returned: Product, exchanged: Product) -> Return:
+    """returned 를 돌려받고 exchanged 를 보내는 교환 (반품 도착 상태)"""
+    order = OrderFactory.delivered()
+    order_item = OrderItemFactory(order=order, product=returned, quantity=1)
+    return_obj = ReturnFactory.received(type="exchange", order=order, exchange_product=exchanged)
+    ReturnItemFactory(return_request=return_obj, order_item=order_item, quantity=1)
+    return return_obj
+
+
+def _received_refund(products: list[Product]) -> Return:
+    """products 순서대로 반품 상품을 담은 환불 (반품 도착 상태, 현금과 포인트 이동 없음)"""
+    order = OrderFactory.delivered()
+    return_obj = ReturnFactory.received(type="refund", order=order)
+    for product in products:
+        order_item = OrderItemFactory(order=order, product=product, quantity=1)
+        ReturnItemFactory(return_request=return_obj, order_item=order_item, quantity=1)
+    return return_obj
+
+
+def _run_together(*functions) -> list[str]:
+    """함수들을 같은 순간에 시작하고, 난 예외를 문자열로 모은다"""
+    barrier = threading.Barrier(len(functions))
+
+    def run(function) -> str | None:
+        close_db_connection()
+        try:
+            barrier.wait(timeout=30)
+            function()
+            return None
+        except Exception as e:
+            return f"{type(e).__name__}: {e}"
+        finally:
+            close_db_connection()
+
+    with ThreadPoolExecutor(max_workers=len(functions)) as executor:
+        return [error for error in executor.map(run, functions) if error]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.concurrency
+@pytest.mark.return_race
+class TestReturnProductLockOrder:
+    """
+    핵심 불변 조건: 교환과 환불도 상품 ID 순으로 상품을 잠근다
+
+    Purpose:
+        주문은 상품을 ID 순으로 잠근다. 교환이나 환불이 다른 순서로 잠그면
+        주문과 서로 상대가 쥔 상품을 기다려 데드락이 난다
+    Type:
+        Core invariant test (must never fail)
+    """
+
+    ROUNDS = 10
+
+    @pytest.mark.parametrize("kind", ["exchange", "refund"])
+    def test_waits_for_lower_id_without_holding_higher_id(self, kind):
+        """
+        Purpose:
+            ID가 작은 상품을 기다리는 동안 ID가 큰 상품을 쥐고 있지 않은지 검증
+        Scenario:
+            테스트가 작은 ID 상품을 잠근 채 교환/환불을 시작하고, 상대가 락 대기에 들어간 뒤
+            큰 ID 상품을 NOWAIT로 잠가 본다
+        Expected:
+            NOWAIT 성공. 큰 ID부터 잠그는 코드라면 이미 잠겨 있어 실패한다
+        """
+        # Arrange - 교환은 큰 ID를 보내고 작은 ID를 돌려받고, 환불은 큰 ID를 먼저 담는다
+        low, high = ProductFactory(stock=10), ProductFactory(stock=10)
+        assert low.pk < high.pk, "상품 ID 순서를 전제로 하는 테스트"
+        if kind == "exchange":
+            return_id, complete = _received_exchange(returned=low, exchanged=high).id, _exchange
+        else:
+            return_id, complete = _received_refund([high, low]).id, _refund
+
+        started: dict[str, int] = {}
+        errors: list[str] = []
+
+        def run():
+            close_db_connection()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    started["pid"] = cursor.fetchone()[0]
+                complete(return_id)
+            except Exception as e:
+                errors.append(f"{type(e).__name__}: {e}")
+            finally:
+                close_db_connection()
+
+        def is_waiting_for_lock() -> bool:
+            if "pid" not in started:
+                return False
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT cardinality(pg_blocking_pids(%s)) > 0", [started["pid"]])
+                return cursor.fetchone()[0]
+
+        # Act
+        worker = threading.Thread(target=run)
+        high_was_free = True
+        with transaction.atomic():
+            Product.objects.select_for_update().get(pk=low.pk)
+            worker.start()
+            deadline = time.monotonic() + 10
+            while not (waiting := is_waiting_for_lock()) and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            try:
+                with transaction.atomic():
+                    Product.objects.select_for_update(nowait=True).get(pk=high.pk)
+            except DatabaseError:
+                high_was_free = False
+        worker.join(timeout=30)
+
+        # Assert
+        assert waiting, f"작은 ID 상품의 락을 기다려야 함. 오류: {errors}"
+        assert high_was_free, "작은 ID를 기다리면서 큰 ID 상품을 이미 잠그고 있음"
+        assert not errors, errors
+
+    def test_exchange_and_order_do_not_deadlock(self):
+        """
+        Purpose:
+            교환과 두 상품 주문이 동시에 들어와도 데드락 없이 재고가 맞는지 검증
+        Scenario:
+            교환: 작은 ID를 돌려받고 큰 ID를 보냄 / 주문: 두 상품을 1개씩, 10회 반복
+        Expected:
+            오류 0건. 작은 ID 재고는 그대로(+1 -1), 큰 ID 재고는 회차마다 2개 감소
+        """
+        low, high = ProductFactory(stock=100), ProductFactory(stock=100)
+        assert low.pk < high.pk, "상품 ID 순서를 전제로 하는 테스트"
+
+        errors = []
+        for _ in range(self.ROUNDS):
+            return_id = _received_exchange(returned=low, exchanged=high).id
+            cart = CartFactory.with_items([high, low])
+            order = OrderFactory(user=cart.user)
+
+            def place_order(order=order, cart=cart):
+                with transaction.atomic():
+                    OrderService._create_order_items_and_decrease_stock(order, cart)
+
+            errors += _run_together(lambda return_id=return_id: _exchange(return_id), place_order)
+
+        low.refresh_from_db()
+        high.refresh_from_db()
+        assert not errors, f"{len(errors)}건 실패: {errors[0][:200]}"
+        assert (low.stock, high.stock) == (100, 100 - 2 * self.ROUNDS)
+
+    def test_refunds_in_opposite_order_do_not_deadlock(self):
+        """
+        Purpose:
+            같은 두 상품을 반대 순서로 담은 환불 두 건이 동시에 끝나도 데드락이 없는지 검증
+        Scenario:
+            환불 A: 작은 ID, 큰 ID 순 / 환불 B: 큰 ID, 작은 ID 순, 10회 반복
+        Expected:
+            오류 0건, 두 상품 재고 모두 회차마다 2개 증가
+        """
+        low, high = ProductFactory(stock=0), ProductFactory(stock=0)
+
+        errors = []
+        for _ in range(self.ROUNDS):
+            first, second = _received_refund([low, high]).id, _received_refund([high, low]).id
+            errors += _run_together(
+                lambda first=first: _refund(first),
+                lambda second=second: _refund(second),
+            )
+
+        low.refresh_from_db()
+        high.refresh_from_db()
+        assert not errors, f"{len(errors)}건 실패: {errors[0][:200]}"
+        assert (low.stock, high.stock) == (2 * self.ROUNDS, 2 * self.ROUNDS)
+
+    def test_exchange_for_same_product_keeps_stock(self):
+        """
+        Purpose:
+            같은 상품으로 바꾸는 교환에서 재고가 한 번 빠지고 한 번 돌아오는지 검증
+        Expected:
+            재고 그대로
+        """
+        product = ProductFactory(stock=5)
+
+        _exchange(_received_exchange(returned=product, exchanged=product).id)
+
+        product.refresh_from_db()
+        assert product.stock == 5

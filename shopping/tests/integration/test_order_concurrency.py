@@ -8,15 +8,16 @@ Test Categories:
     A. Core Invariant Tests (핵심 불변 조건):
         - 재고 음수 방지
         - 포인트 음수 방지
-        - F() 객체를 통한 원자적 업데이트
+        - 행 락과 재고 검사로 초과 판매 방지
     B. Parameterized Scenarios:
         - 다양한 사용자 수(10/20/50)에 대한 스케일 테스트
     C. Edge Cases:
         - 재고 경계값, 포인트 경계값
 
 Concurrency Control:
-    - select_for_update on Product.stock
-    - F() atomic decrement with gte=quantity condition
+    - select_for_update on Product rows, in product ID order
+    - Stock check in Python while the row lock is held, then F() decrement
+    - DB CHECK constraint stock >= 0 as the last line of defense
     - Transaction isolation level: READ COMMITTED
 
 APIClient Usage:
@@ -40,8 +41,7 @@ import time
 from decimal import Decimal
 from typing import Any
 
-from django.db import connection
-from django.db.models import F
+from django.db import connection, transaction
 from django.urls import reverse
 
 import pytest
@@ -52,7 +52,15 @@ from shopping.models import Product
 from shopping.models.cart import Cart, CartItem
 from shopping.models.order import Order
 from shopping.models.user import User
-from shopping.tests.factories import ProductFactory, TestConstants, UserFactory
+from shopping.services.order_service import OrderService
+from shopping.tests.factories import (
+    CartFactory,
+    CartItemFactory,
+    OrderFactory,
+    ProductFactory,
+    TestConstants,
+    UserFactory,
+)
 
 
 # =============================================================================
@@ -286,58 +294,57 @@ class TestOrderStockInvariant:
         assert product.stock == 0, f"재고는 0이어야 함 (음수 아님). 실제: {product.stock}"
         assert product.stock >= 0, "재고는 절대 음수가 되어서는 안 됨"
 
-    def test_f_object_prevents_negative_stock(self, category):
+    def test_order_service_stops_at_available_stock(self, category):
         """
         Purpose:
-            F() 객체를 사용한 원자적 재고 차감이 음수를 방지하는지 검증
+            동기 주문 경로가 재고만큼만 팔고, 모자라면 재고 부족으로 거절하는지 검증
         Scenario:
-            6 threads each trying to decrement stock by 2 (total 12) on stock=10
+            재고 10개, 스레드 6개가 2개씩(합계 12개) 동시에 주문
+            실제 주문 코드 OrderService._create_order_items_and_decrease_stock 호출
         Expected:
-            5 successes (10/2=5), 1 failure, final stock=0
+            5건 성공, 1건 OrderServiceError(재고 부족), 최종 재고 0
         Concurrency Control:
-            F() atomic update with stock__gte condition
+            상품 행 락을 쥔 채 재고를 검사하고 F()로 차감
+        Note:
+            락이 없으면 옛 재고로 검사를 통과한 주문이 DB의 stock >= 0 제약에 걸려
+            OrderServiceError가 아닌 IntegrityError가 난다
         """
         # Arrange
-        product = ProductFactory(
-            name="F() 테스트 상품",
-            slug="f-test-product",
-            category=category,
-            price=Decimal("5000"),
-            stock=10,
-            sku="F-TEST-001",
-        )
+        product = ProductFactory(category=category, stock=10)
+        jobs = []
+        for _ in range(6):
+            cart = CartFactory()
+            CartItemFactory(cart=cart, product=product, quantity=2)
+            jobs.append((OrderFactory(user=cart.user), cart))
 
         results = []
         lock = threading.Lock()
+        barrier = threading.Barrier(len(jobs))
 
-        def decrease_stock_with_f():
+        def place_order(order, cart):
             try:
-                updated = Product.objects.filter(
-                    id=product.id,
-                    stock__gte=2,
-                ).update(stock=F("stock") - 2)
-                with lock:
-                    results.append({"success": updated > 0})
+                barrier.wait(timeout=30)
+                with transaction.atomic():
+                    OrderService._create_order_items_and_decrease_stock(order, cart)
+                result = "ok"
             except Exception as e:
-                with lock:
-                    results.append({"error": str(e)})
+                result = type(e).__name__
             finally:
                 close_db_connection()
+            with lock:
+                results.append(result)
 
         # Act
-        threads = [threading.Thread(target=decrease_stock_with_f) for _ in range(6)]
+        threads = [threading.Thread(target=place_order, args=job) for job in jobs]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
 
         # Assert
-        success_count = sum(1 for r in results if r.get("success", False))
         product.refresh_from_db()
-
-        assert success_count == 5, f"5개 스레드 성공해야 함. 실제: {success_count}"
+        assert sorted(results) == ["OrderServiceError"] + ["ok"] * 5
         assert product.stock == 0, f"최종 재고는 0이어야 함. 실제: {product.stock}"
-        assert product.stock >= 0, "재고는 절대 음수가 되어서는 안 됨"
 
 
 @pytest.mark.django_db(transaction=True)
