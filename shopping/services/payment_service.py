@@ -49,6 +49,12 @@ class PaymentConfirmError(Exception):
 IDEMPOTENCY_KEY_TTL = 60  # 60초 - 사용자 중복 요청 방어
 
 
+class PaymentFailError(Exception):
+    """결제창 실패로 처리할 수 없는 상태의 결제"""
+
+    pass
+
+
 class PaymentService:
     """결제 관련 비즈니스 로직을 처리하는 서비스"""
 
@@ -432,6 +438,26 @@ class PaymentService:
         logger.info(f"입금 전 가상계좌 반납: payment_id={payment.id}, order_id={order_id}")
 
         OrderService.cancel_order(order)
+
+    @staticmethod
+    @transaction.atomic
+    def fail_from_payment_window(payment_id: int, reason: str) -> Payment:
+        """
+        결제창이 실패나 취소로 닫힌 결제를 aborted 로 바꾼다 (본인 결제인지는 호출자가 확인한다)
+
+        승인을 시작하기 전에만 받는다. 승인 중(in_progress)에 aborted 가 되면 주문 취소와 고아 주문 정리가 열려,
+        토스가 승인한 뒤 주문은 취소됐는데 청구되거나 재고와 포인트를 돌려준 주문이 결제 완료가 된다.
+        승인 시작(confirm_payment_async)과 같은 행을 잠그므로 둘이 동시에 와도 하나만 통과한다.
+
+        Raises:
+            PaymentFailError: 이미 승인을 시작했거나 끝난 결제
+        """
+        payment = Payment.objects.select_for_update(of=("self",)).select_related("order").get(pk=payment_id)
+        if payment.status not in ("ready", "aborted"):
+            raise PaymentFailError(f"실패로 처리할 수 없는 결제 상태입니다: {payment.get_status_display()}")
+
+        payment.mark_as_failed(reason)
+        return payment
 
     @staticmethod
     def confirm_payment_async(payment: Payment, payment_key: str, order_id: int, amount: int, user) -> dict[str, Any]:

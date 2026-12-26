@@ -18,7 +18,7 @@ from ..serializers.payment_serializers import (
     PaymentRequestSerializer,
     PaymentSerializer,
 )
-from ..services.payment_service import PaymentConfirmError, PaymentService
+from ..services.payment_service import PaymentConfirmError, PaymentFailError, PaymentService
 from ..throttles import PaymentCancelRateThrottle, PaymentConfirmRateThrottle, PaymentRequestRateThrottle
 from ..utils.toss_payment import TossPaymentError
 from .mixins import EmailVerificationRequiredMixin
@@ -475,7 +475,7 @@ class PaymentFailView(APIView):
         },
         summary="결제 실패를 처리한다.",
         description="""처리 내용:
-- Payment 상태를 'aborted'로 변경한다.
+- Payment 상태를 'aborted'로 변경한다. 승인을 시작한 결제는 400으로 거절한다.
 - 실패 로그를 기록한다.
 - 결제창에서 실패/취소 시 호출한다.""",
         tags=["Payments"],
@@ -504,7 +504,7 @@ class PaymentFailView(APIView):
 
         try:
             # 1. Payment 상태를 aborted로 변경
-            payment.mark_as_failed(f"[{fail_code}] {fail_message}")
+            payment = PaymentService.fail_from_payment_window(payment.id, f"[{fail_code}] {fail_message}")
 
             # 2. 실패 로그 기록
             PaymentLog.objects.create(
@@ -532,6 +532,10 @@ class PaymentFailView(APIView):
                 },
                 status=status.HTTP_200_OK,
             )
+
+        except PaymentFailError as e:
+            logger.warning(f"결제 실패 처리 거절: payment_id={payment.id}, {str(e)}")
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         except Exception as e:
             # 예외 발생 시 로그 기록
@@ -960,14 +964,16 @@ def payment_fail(request):
 
     logger.warning(f"결제 실패 콜백 수신: code={code}, message={message}, order_id={order_id}")
 
-    # Payment 상태 업데이트
+    # Payment 상태 업데이트 (본인 결제만 — 주문번호는 추측할 수 있다)
     if order_id:
         try:
-            payment = Payment.objects.get(toss_order_id=order_id)
-            payment.mark_as_failed(message)
+            payment = Payment.objects.get(toss_order_id=order_id, order__user=request.user)
+            PaymentService.fail_from_payment_window(payment.id, message)
             logger.info(f"결제 실패 상태 업데이트: payment_id={payment.id}, order_id={order_id}")
         except Payment.DoesNotExist:
             logger.error(f"결제 정보를 찾을 수 없음: order_id={order_id}")
+        except PaymentFailError as e:
+            logger.warning(f"결제 실패 처리 거절: order_id={order_id}, {str(e)}")
 
     return render(
         request,

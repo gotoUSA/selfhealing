@@ -1,13 +1,21 @@
 """결제 실패 처리 테스트"""
 
+from datetime import timedelta
+
+from django.urls import reverse
+from django.utils import timezone
+
 import pytest
 from rest_framework import status
 
-from shopping.models.payment import PaymentLog
+from shopping.models.order import Order
+from shopping.models.payment import Payment, PaymentLog
+from shopping.tasks.payment_tasks import detect_orphaned_orders
 from shopping.tests.factories import (
     OrderFactory,
     OrderItemFactory,
     PaymentFactory,
+    TossResponseBuilder,
 )
 
 
@@ -486,6 +494,22 @@ class TestPaymentFailException:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "이미 취소된 결제입니다" in str(response.data)
 
+    @pytest.mark.parametrize("payment_status", ["in_progress", "waiting_for_deposit", "expired"])
+    def test_payment_past_the_window_is_not_failed(self, authenticated_client, payment, payment_status):
+        """승인을 시작한 뒤의 결제는 고객이 실패로 바꿀 수 없다"""
+        Payment.objects.filter(pk=payment.pk).update(status=payment_status)
+
+        response = authenticated_client.post(
+            "/api/payments/fail/",
+            {"code": "USER_CANCEL", "message": "결제 취소", "order_id": payment.toss_order_id},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        payment.refresh_from_db()
+        assert payment.status == payment_status
+        assert not PaymentLog.objects.filter(payment=payment).exists()
+
     def test_missing_code_field(self, authenticated_client, payment):
         """필수 필드 누락 - code"""
         # Arrange
@@ -644,3 +668,46 @@ class TestPaymentFailException:
         assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
         assert "결제 실패 처리 중 오류가 발생했습니다" in str(response.data)
         assert "message" in response.data
+
+
+@pytest.mark.django_db(transaction=True)
+class TestPaymentFailDuringApproval:
+    """토스 승인 응답을 기다리는 사이에 실패 API 가 와도 돈과 재고, 포인트가 어긋나지 않는다"""
+
+    def test_order_stays_paid_and_nothing_is_given_back(self, authenticated_client, payment, mocker):
+        """예전에는 주문 취소가 열려 취소된 주문에 청구됐고, 고아 주문 정리가 재고를 돌려준 주문이 결제 완료가 됐다"""
+        order = payment.order
+        product = order.order_items.first().product
+        # 주문하고 10분이 지나 결제하면 고아 주문 정리의 대기 시간은 이미 지나 있다
+        Order.objects.filter(pk=order.pk).update(updated_at=timezone.now() - timedelta(minutes=11))
+        product.refresh_from_db()
+        stock_before = product.stock
+        during = {}
+
+        def customer_acts_while_toss_approves(payment_key, order_id, amount, **kwargs):
+            during["fail"] = authenticated_client.post(
+                "/api/payments/fail/",
+                {"code": "USER_CANCEL", "message": "결제 취소", "order_id": payment.toss_order_id},
+                format="json",
+            ).status_code
+            during["detected"] = detect_orphaned_orders()["detected"]
+            during["cancel"] = authenticated_client.post(reverse("order-cancel", kwargs={"pk": order.pk})).status_code
+            return TossResponseBuilder.success_response(payment_key=payment_key, order_id=order_id, amount=int(amount))
+
+        mocker.patch(
+            "shopping.utils.toss_payment.TossPaymentClient.confirm_payment",
+            side_effect=customer_acts_while_toss_approves,
+        )
+
+        response = authenticated_client.post(
+            reverse("payment-confirm"),
+            {"payment_key": "key_fail_during_approval", "order_id": order.pk, "amount": int(payment.amount)},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_202_ACCEPTED
+        assert during == {"fail": 400, "detected": 0, "cancel": 400}
+        for row in (order, payment, product):
+            row.refresh_from_db()
+        assert (order.status, payment.status) == ("paid", "done")
+        assert product.stock == stock_before

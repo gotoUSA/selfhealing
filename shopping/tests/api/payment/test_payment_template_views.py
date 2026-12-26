@@ -590,6 +590,35 @@ class TestPaymentFailCallbackException:
         assert response.status_code == status.HTTP_200_OK
         assert "shopping/payment_fail.html" in [t.name for t in response.templates]
 
+    def test_other_users_payment_is_not_failed(self, client, other_user, order):
+        """남의 주문번호로 열어도 그 결제는 바뀌지 않는다 (주문번호는 날짜와 ID 라 추측할 수 있다)"""
+        payment = PaymentFactory(order=order)
+        client.force_login(other_user)
+
+        response = client.get(
+            reverse("payment_fail"),
+            {"code": "USER_CANCEL", "message": "취소", "orderId": payment.toss_order_id},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        payment.refresh_from_db()
+        assert payment.status == "ready"
+
+    @pytest.mark.parametrize("payment_status", ["in_progress", "waiting_for_deposit", "done", "canceled"])
+    def test_payment_past_the_window_is_not_failed(self, client, user, order, payment_status):
+        """승인을 시작했거나 끝난 결제는 이 화면을 다시 열어도 그대로다"""
+        payment = PaymentFactory(order=order, status=payment_status)
+        client.force_login(user)
+
+        response = client.get(
+            reverse("payment_fail"),
+            {"code": "USER_CANCEL", "message": "취소", "orderId": payment.toss_order_id},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        payment.refresh_from_db()
+        assert payment.status == payment_status
+
     def test_fail_callback_all_params_none(self, client, user):
         """모든 파라미터 없이 호출"""
         # Arrange
