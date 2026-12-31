@@ -15,6 +15,7 @@ from decimal import Decimal
 import pytest
 from rest_framework import status
 
+from shopping.models.cart import Cart, CartItem
 from shopping.models.payment import PaymentLog
 
 VA_SECRET = "ps_test_secret_0001"
@@ -89,6 +90,31 @@ class TestDepositCallback:
         self.user.refresh_from_db()
         assert self.product.sold_count == 1
         assert self.user.points == 5000 + expected_points
+
+    def test_deposit_keeps_the_cart_filled_while_waiting(
+        self, mock_get_payment, webhook_data_builder, deposit_callback_builder
+    ):
+        """입금을 기다리는 며칠 사이 새로 담은 장바구니는 입금 웹훅이 와도 그대로다"""
+        new_cart = Cart.objects.create(user=self.user, is_active=True)
+        CartItem.objects.create(cart=new_cart, product=self.product, quantity=1)
+        webhook_data_builder(
+            status="DONE",
+            order_id=str(self.order.id),
+            payment_key=VA_PAYMENT_KEY,
+            amount=int(self.payment.amount),
+            method="가상계좌",
+        )
+        mock_get_payment()
+        body = deposit_callback_builder(order_id=str(self.order.id), secret=VA_SECRET)
+
+        response = self.client.post(self.webhook_url, body, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        self.order.refresh_from_db()
+        assert self.order.status == "paid"
+        new_cart.refresh_from_db()
+        assert new_cart.is_active is True
+        assert new_cart.items.count() == 1
 
     def test_wrong_secret_rejected_without_lookup(
         self, mock_get_payment, deposit_callback_builder

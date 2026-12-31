@@ -21,7 +21,6 @@ from ..constants import (
     TOSS_RECONCILE_ERRORS,
     TOSS_RETRYABLE_ERRORS,
 )
-from ..models.cart import Cart
 from ..models.order import Order
 from ..models.payment import Payment, PaymentLog
 from ..models.product import Product
@@ -382,7 +381,6 @@ def finalize_payment_confirm(self, toss_response: dict, payment_id: int, user_id
     - Payment 상태 업데이트
     - 재고 차감 (sold_count 증가)
     - Order 상태 변경
-    - 장바구니 비활성화
     - 포인트 적립 태스크 트리거 (비동기)
 
     Args:
@@ -491,10 +489,7 @@ def finalize_payment_confirm(self, toss_response: dict, payment_id: int, user_id
             order.payment_method = payment.method
             order.save(update_fields=["status", "payment_method", "updated_at"])
 
-            # 4. 장바구니 비활성화
-            Cart.objects.filter(user_id=user_id, is_active=True).update(is_active=False)
-
-            # 5. 로그 기록
+            # 4. 로그 기록 (주문에 쓴 장바구니는 주문 요청 때 이미 비활성화됐다 — 지금 활성인 건 그 뒤에 담은 것)
             PaymentLog.objects.create(
                 payment=payment,
                 log_type="approve",
@@ -518,7 +513,7 @@ def finalize_payment_confirm(self, toss_response: dict, payment_id: int, user_id
 
         logger.info(f"결제 최종 처리 완료: payment_id={payment_id}, order_id={order.id}, " f"elapsed={total_elapsed:.2f}s")
 
-        # 6. 포인트 적립은 별도 태스크로 (비동기)
+        # 5. 포인트 적립은 별도 태스크로 (비동기)
         from .point_tasks import add_points_after_payment
 
         if order.final_amount > 0:

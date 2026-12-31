@@ -18,7 +18,6 @@ from django.db import transaction
 from django.db.models import F
 
 from ..constants import TOSS_PAYMENT_STATUS_EXPIRED
-from ..models.cart import Cart
 from ..models.order import Order
 from ..models.payment import Payment, PaymentLog
 from ..models.product import Product
@@ -305,9 +304,6 @@ class TossWebhookService:
         order.status = "paid"
         order.payment_method = payment.method or "card"
         order.save(update_fields=["status", "payment_method", "updated_at"])
-
-        # 장바구니 비활성화
-        Cart.objects.filter(user=order.user, is_active=True).update(is_active=False)
 
         # 포인트 적립 (confirm API에서 이미 적립된 경우 스킵)
         if order.user and order.earned_points == 0:

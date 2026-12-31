@@ -35,7 +35,7 @@ class TestPaymentConfirm:
         user.points = 5000
         user.save()
 
-        # 장바구니 활성화 (비활성화 테스트용)
+        # 주문한 뒤 새로 만든 장바구니
         cart = Cart.objects.create(user=user, is_active=True)
 
         toss_response = TossResponseBuilder.success_response(
@@ -99,9 +99,9 @@ class TestPaymentConfirm:
         assert point_history.points == expected_earn
         assert f"주문 #{order.order_number} 구매 적립" in point_history.description
 
-        # Assert - 장바구니 비활성화
+        # Assert - 새 장바구니는 그대로 (주문에 쓴 장바구니는 주문 때 이미 비활성화)
         cart.refresh_from_db()
-        assert cart.is_active is False
+        assert cart.is_active is True
 
         # Assert - sold_count 증가
         product.refresh_from_db()

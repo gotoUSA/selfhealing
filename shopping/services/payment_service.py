@@ -10,7 +10,6 @@ from django.db.models import F
 from django.db.models.functions import Greatest
 
 from ..constants import TOSS_PAYMENT_STATUS_WAITING_FOR_DEPOSIT
-from ..models.cart import Cart
 from ..models.order import Order
 from ..models.payment import Payment, PaymentLog
 from ..models.product import Product
@@ -323,11 +322,7 @@ class PaymentService:
         order.save(update_fields=["status", "payment_method", "updated_at"])
         logger.info(f"주문 상태 변경: order_id={order.id}, status=paid")
 
-        # 5. 장바구니 비활성화
-        Cart.objects.filter(user=user, is_active=True).update(is_active=False)
-        logger.info(f"장바구니 비활성화 완료: user_id={user.id}")
-
-        # 6. 포인트 적립 (순수 상품 금액 기준, 배송비 제외)
+        # 5. 포인트 적립 (순수 상품 금액 기준, 배송비 제외)
         points_to_add = 0
         # 포인트로만 결제한 경우는 적립하지 않음
         if order.final_amount > 0:
@@ -387,7 +382,7 @@ class PaymentService:
                     data={"used_points": order.used_points},
                 )
 
-        # 7. 결제 승인 로그
+        # 6. 결제 승인 로그
         PaymentLog.objects.create(
             payment=payment,
             log_type="approve",
@@ -954,11 +949,7 @@ class PaymentService:
         order.save(update_fields=["status", "payment_method", "updated_at"])
         logger.info(f"주문 상태 변경: order_id={order.id}, status=paid")
 
-        # 8. 장바구니 비활성화
-        Cart.objects.filter(user=user, is_active=True).update(is_active=False)
-        logger.info(f"장바구니 비활성화 완료: user_id={user.id}")
-
-        # 9. 포인트 전액 결제 로그
+        # 8. 포인트 전액 결제 로그
         PaymentLog.objects.create(
             payment=payment,
             log_type="approve",

@@ -34,6 +34,7 @@ class TestPaymentDoneWebhook:
     def test_payment_done_success(self, mock_get_payment, webhook_data_builder):
         """정상적인 결제 승인 처리"""
         # Arrange
+        new_cart = Cart.objects.create(user=self.user, is_active=True)  # 주문한 뒤 새로 만든 장바구니
         mock_get_payment()
         webhook_data = webhook_data_builder(
             order_id=str(self.order.id),
@@ -73,9 +74,9 @@ class TestPaymentDoneWebhook:
         expected_points = int(self.order.total_amount * Decimal("0.01"))
         assert self.user.points == 5000 + expected_points
 
-        # Assert - 장바구니 비활성화 확인
-        active_carts = Cart.objects.filter(user=self.user, is_active=True)
-        assert active_carts.count() == 0
+        # Assert - 새 장바구니는 그대로 (주문에 쓴 장바구니는 주문 때 이미 비활성화)
+        new_cart.refresh_from_db()
+        assert new_cart.is_active is True
 
         # Assert - PaymentLog 생성 확인
         log = PaymentLog.objects.filter(payment=self.payment, log_type="webhook").first()
