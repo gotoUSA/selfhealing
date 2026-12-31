@@ -143,6 +143,7 @@ class TestPointTaskIdempotency:
             shipping_fee=Decimal("3000"),
             used_points=13000,
             final_amount=Decimal("0"),
+            earned_points=0,  # 아직 적립 전
         )
         OrderItemFactory(order=order, product=product, price=product.price)
         PaymentFactory.done(order=order)
@@ -165,7 +166,7 @@ class TestPointTaskIdempotency:
         category = CategoryFactory()
         product = ProductFactory(category=category, price=Decimal("10000"))
 
-        order = OrderFactory.paid(user=user, total_amount=Decimal("10000"))
+        order = OrderFactory.paid(user=user, total_amount=Decimal("10000"), earned_points=0)  # 아직 적립 전
         OrderItemFactory(order=order, product=product, price=product.price)
         PaymentFactory.done(order=order)
 

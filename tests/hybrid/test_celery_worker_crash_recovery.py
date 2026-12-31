@@ -354,15 +354,15 @@ class TestL2NetworkErrorRecovery:
         with pytest.raises(Retry):
             call_toss_confirm_api("test_payment_key", order.id, int(order.total_amount))
 
-        # Assert - 네트워크 에러 시 payment가 aborted로 변경되고 retry 시도
+        # Assert - 승인 여부를 모르므로 실패로 바꾸지 않고 재시도한다
         payment.refresh_from_db()
-        assert payment.status == "aborted", f"Payment should be aborted after network error, got '{payment.status}'"
+        assert payment.status == "in_progress", f"Payment should stay in_progress after network error, got '{payment.status}'"
 
         print("✓ Network error retry PASSED")
 
-    def test_max_retry_exceeded_aborts_payment(self, mocker):
+    def test_max_retry_exceeded_keeps_payment_in_progress(self, mocker):
         """
-        최대 재시도 횟수 초과 시 결제 abort 처리
+        최대 재시도 횟수를 넘겨도 승인 여부를 모르므로 실패로 정하지 않는다 (토스에 조회한 뒤에 정한다)
         """
         user = UserFactory.with_points(50000)
         product = ProductFactory(stock=100)
@@ -394,7 +394,7 @@ class TestL2NetworkErrorRecovery:
 
         # Assert
         payment.refresh_from_db()
-        assert payment.status == "aborted", f"Payment should be aborted after max retries, got '{payment.status}'"
+        assert payment.status == "in_progress", f"Payment should stay in_progress after max retries, got '{payment.status}'"
 
         print("✓ Max retry exceeded PASSED")
 

@@ -24,7 +24,7 @@ from shopping.utils.toss_payment import TossPaymentError
 class TestCeleryCrashRecovery:
     """Celery 크래시 복구"""
 
-    def test_network_error_aborts_payment_and_triggers_retry(self, mocker):
+    def test_network_error_keeps_payment_in_progress_and_triggers_retry(self, mocker):
         # Arrange
         user = UserFactory.with_points(5000)
         product = ProductFactory(stock=10)
@@ -48,11 +48,11 @@ class TestCeleryCrashRecovery:
         with pytest.raises(Retry):
             call_toss_confirm_api("test_payment_key", order.id, int(order.total_amount))
 
-        # Assert - 네트워크 에러 시 payment가 aborted로 변경되고 retry 시도
+        # Assert - 승인 여부를 모르므로 실패로 바꾸지 않고 재시도한다
         payment.refresh_from_db()
-        assert payment.status == "aborted"
+        assert payment.status == "in_progress"
 
-    def test_max_retry_exceeded_aborts_payment(self, mocker):
+    def test_max_retry_exceeded_keeps_payment_in_progress(self, mocker):
         # Arrange
         user = UserFactory.with_points(5000)
         product = ProductFactory(stock=10)
@@ -74,9 +74,9 @@ class TestCeleryCrashRecovery:
         with pytest.raises(TossPaymentError):
             call_toss_confirm_api("test_payment_key", order.id, int(order.total_amount))
 
-        # Assert
+        # Assert - 재시도를 다 써도 실패로 정하지 않는다. 토스에 조회한 뒤에 정한다
         payment.refresh_from_db()
-        assert payment.status == "aborted"
+        assert payment.status == "in_progress"
 
     def test_finalize_payment_retry_returns_already_processed(self):
         # Arrange
