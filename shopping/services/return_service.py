@@ -27,6 +27,10 @@ class ReturnValidationError(Exception):
     pass
 
 
+class ReturnCompleteError(ValueError):
+    """환불과 교환을 완료할 수 없는 이유 — 판매자에게 그대로 보여 준다 (그 밖의 예외는 응답에 내용을 담지 않는다)"""
+
+
 class ReturnService:
     """교환/환불 관련 서비스 클래스"""
 
@@ -447,7 +451,7 @@ class ReturnService:
         주문 상품을 모두 돌려받으면 주문은 refunded, 일부면 delivered 로 남아 나머지도 반품할 수 있다.
 
         Raises:
-            ValueError: 환불할 수 없는 상태·금액이거나 적립 포인트를 이미 사용했거나 토스가 거절함
+            ReturnCompleteError: 환불할 수 없는 상태·금액이거나 적립 포인트를 이미 사용했거나 토스가 거절함
         """
         from django.contrib.auth import get_user_model
         from django.db.models import F, Sum
@@ -463,15 +467,15 @@ class ReturnService:
         # 1. 락과 상태 검증 (반품 → 결제 → 주문 → 사용자 순)
         return_obj = Return.objects.select_for_update().get(pk=return_obj.pk)
         if return_obj.type != "refund":
-            raise ValueError("환불 타입에서만 사용 가능합니다.")
+            raise ReturnCompleteError("환불 타입에서만 사용 가능합니다.")
         if return_obj.status != "received":
-            raise ValueError("반품 도착 상태에서만 환불 처리할 수 있습니다.")
+            raise ReturnCompleteError("반품 도착 상태에서만 환불 처리할 수 있습니다.")
         # 상태를 손으로 되돌린 완료 반품(관리자 화면 등) — 돈·재고·포인트를 다시 움직이지 않는다
         if (
             PaymentLog.objects.filter(data__return_id=return_obj.id).exists()
             or PointHistory.objects.filter(metadata__return_id=return_obj.id).exists()
         ):
-            raise ValueError("이미 환불 처리된 반품입니다.")
+            raise ReturnCompleteError("이미 환불 처리된 반품입니다.")
 
         payment = Payment.objects.select_for_update().filter(order_id=return_obj.order_id).first()
         order = Order.objects.select_for_update().get(pk=return_obj.order_id)
@@ -503,16 +507,16 @@ class ReturnService:
         if earned_back > 0:
             reclaimable = min(user.points + points_back, PointService().get_usable_points(user, for_cancel=True))
             if reclaimable < earned_back:
-                raise ValueError(
+                raise ReturnCompleteError(
                     f"유효한 포인트가 부족합니다. 적립 포인트를 이미 사용해 환불할 수 없습니다. "
                     f"(필요: {earned_back}P, 사용 가능: {reclaimable}P)"
                 )
         if cash_back > 0:
             if payment is None:
-                raise ValueError("결제 정보가 없어 현금 환불을 할 수 없습니다.")
+                raise ReturnCompleteError("결제 정보가 없어 현금 환불을 할 수 없습니다.")
             balance = payment.amount - (payment.canceled_amount or Decimal("0"))
             if cash_back > balance:
-                raise ValueError(f"환불 금액({cash_back}원)이 남은 결제 금액({balance}원)보다 큽니다.")
+                raise ReturnCompleteError(f"환불 금액({cash_back}원)이 남은 결제 금액({balance}원)보다 큽니다.")
 
         # 4. 토스 부분 취소 — 반품별 멱등키
         if cash_back > 0:
@@ -532,7 +536,7 @@ class ReturnService:
                     idempotency_key=f"return-refund-{return_obj.id}",
                 )
             except TossPaymentError as e:
-                raise ValueError(f"토스 환불 실패: {e.message}") from e
+                raise ReturnCompleteError(f"토스 환불 실패: {e.message}") from e
             payment.mark_as_partial_canceled(cash_back, cancel_data)
             PaymentLog.objects.create(
                 payment=payment,
@@ -575,7 +579,7 @@ class ReturnService:
                 metadata=meta,
             )
             if not result["success"]:
-                raise ValueError(f"포인트 회수 실패: {result['message']}")
+                raise ReturnCompleteError(f"포인트 회수 실패: {result['message']}")
 
         # 7. 상태 — 주문 상품을 모두 돌려받았을 때만 주문 refunded
         return_obj.status = "completed"
@@ -636,7 +640,7 @@ class ReturnService:
             Return: 교환 완료된 Return 객체
 
         Raises:
-            ValueError: 교환 처리 불가능한 상태인 경우
+            ReturnCompleteError: 교환 처리 불가능한 상태인 경우
         """
         from shopping.models import Product
 
@@ -644,10 +648,10 @@ class ReturnService:
         return_obj = Return.objects.select_for_update().get(pk=return_obj.pk)
 
         if return_obj.type != "exchange":
-            raise ValueError("교환 타입에서만 사용 가능합니다.")
+            raise ReturnCompleteError("교환 타입에서만 사용 가능합니다.")
 
         if return_obj.status != "received":
-            raise ValueError("반품 도착 상태에서만 교환 처리할 수 있습니다.")
+            raise ReturnCompleteError("반품 도착 상태에서만 교환 처리할 수 있습니다.")
 
         # 1. 보낼 상품과 돌려받은 상품을 상품 ID 순으로 한 번에 잠근다
         # (데드락 방지: 주문이 상품을 잠그는 순서와 같다)
@@ -663,7 +667,7 @@ class ReturnService:
         if exchange_product:
             # 재고 부족 시 에러 (완료 시점에 최종 확인)
             if exchange_product.stock < 1:
-                raise ValueError(
+                raise ReturnCompleteError(
                     f"교환 상품({exchange_product.name})의 재고가 부족합니다. " "환불로 전환하거나 재입고를 기다려주세요."
                 )
 

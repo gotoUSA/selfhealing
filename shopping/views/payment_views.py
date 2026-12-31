@@ -21,22 +21,14 @@ from ..serializers.payment_serializers import (
 from ..services.payment_service import PaymentConfirmError, PaymentFailError, PaymentService
 from ..throttles import PaymentCancelRateThrottle, PaymentConfirmRateThrottle, PaymentRequestRateThrottle
 from ..utils.toss_payment import TossPaymentError
+from .error_responses import unexpected_error_response
 from .mixins import EmailVerificationRequiredMixin
 
 logger = logging.getLogger(__name__)
 
 
 def _unexpected_error_response(error: str) -> Response:
-    """
-    예상하지 못한 예외의 500 응답 (except 블록 안에서 부른다)
-
-    예외 내용에는 DB 주소나 SQL 이 들어갈 수 있어 서버 로그에만 남기고, 응답에는 정해진 문구만 보낸다.
-    """
-    logger.exception(error)
-    return Response(
-        {"error": error, "message": "결제 상태를 확인한 뒤 다시 시도해주세요."},
-        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-    )
+    return unexpected_error_response(logger, error, "결제 상태를 확인한 뒤 다시 시도해주세요.")
 
 
 # ===== Swagger 문서화용 응답 Serializers =====

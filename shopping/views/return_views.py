@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
@@ -22,6 +23,10 @@ from shopping.serializers.return_serializers import (
     ReturnRejectSerializer,
     ReturnUpdateSerializer,
 )
+from shopping.services.return_service import ReturnCompleteError
+from shopping.views.error_responses import unexpected_error_response
+
+logger = logging.getLogger(__name__)
 
 
 # ===== Swagger 문서화용 응답 Serializers =====
@@ -492,8 +497,13 @@ class SellerReturnViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_200_OK,
             )
 
-        except Exception as e:
+        except ReturnCompleteError as e:
             return Response(
                 {"message": f"처리 중 오류가 발생했습니다: {str(e)}"},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        except Exception:
+            return unexpected_error_response(
+                logger, "반품 완료 처리 중 오류가 발생했습니다.", "반품 상태를 확인한 뒤 다시 시도해주세요."
             )
