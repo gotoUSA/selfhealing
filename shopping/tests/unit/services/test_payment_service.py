@@ -14,7 +14,12 @@ import pytest
 
 from shopping.models.payment import Payment, PaymentLog
 from shopping.services.order_service import OrderService
-from shopping.services.payment_service import PaymentCancelError, PaymentConfirmError, PaymentService
+from shopping.services.payment_service import (
+    PaymentCancelError,
+    PaymentConfirmError,
+    PaymentRequestError,
+    PaymentService,
+)
 from shopping.tests.factories import (
     CartFactory,
     CartItemFactory,
@@ -57,19 +62,44 @@ class TestPaymentServiceCreatePayment:
         assert log.message == "결제 요청 생성"
 
     def test_create_payment_with_existing_payment(self):
-        """기존 결제 정보가 있을 때 새로 생성 (재시도)"""
+        """기존 결제 정보가 있으면 지우지 않고 그대로 반환 (재시도)"""
         # Arrange - 주문과 기존 결제 생성
         order = OrderFactory.pending()
         existing_payment = PaymentService.create_payment(order, "card")
         existing_payment_id = existing_payment.id
 
-        # Act - 동일 주문에 대해 재생성
-        new_payment = PaymentService.create_payment(order, "card")
+        # Act - 동일 주문에 대해 다시 요청
+        again = PaymentService.create_payment(order, "card")
 
         # Assert
+        assert again.id == existing_payment_id
         assert Payment.objects.filter(order=order).count() == 1
-        assert new_payment.id != existing_payment_id  # 새로운 객체
-        assert not Payment.objects.filter(id=existing_payment_id).exists()  # 기존 것은 삭제됨
+        assert PaymentLog.objects.filter(payment=existing_payment, log_type="request").count() == 1
+
+    def test_create_payment_keeps_payment_in_approval(self):
+        """승인 중인 결제와 로그는 늦게 온 결제 요청이 지우지 않는다"""
+        order = OrderFactory.pending()
+        payment = PaymentService.create_payment(order, "card")
+        Payment.objects.filter(pk=payment.pk).update(status="in_progress", payment_key="late_request_key")
+
+        again = PaymentService.create_payment(order, "card")
+
+        assert again.id == payment.id
+        assert again.status == "in_progress"
+        assert again.payment_key == "late_request_key"
+
+    def test_create_payment_rejects_paid_order(self):
+        """검증 뒤 다른 요청이 결제를 끝냈으면 거절하고 결제 기록을 남긴다"""
+        order = OrderFactory.pending()
+        payment = PaymentService.create_payment(order, "card")
+        Payment.objects.filter(pk=payment.pk).update(status="done", payment_key="paid_key")
+
+        with pytest.raises(PaymentRequestError):
+            PaymentService.create_payment(order, "card")
+
+        payment.refresh_from_db()
+        assert payment.status == "done"
+        assert PaymentLog.objects.filter(payment=payment).exists()
 
     def test_create_payment_logging(self, caplog):
         """결제 정보 생성 시 로깅 확인"""

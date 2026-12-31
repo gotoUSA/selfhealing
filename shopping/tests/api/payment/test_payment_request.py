@@ -6,6 +6,7 @@ import pytest
 from rest_framework import status
 
 from shopping.models.payment import Payment, PaymentLog
+from shopping.services.payment_service import PaymentService
 from shopping.tests.factories import OrderFactory, OrderItemFactory, ProductFactory
 
 
@@ -212,6 +213,26 @@ class TestPaymentRequestBoundary:
         payment = Payment.objects.get(order=order)
         assert payment.id == old_payment_id
         assert payment.status == "ready"
+
+    def test_order_paid_after_validation_returns_400(self, authenticated_client, order, mocker):
+        """검증을 통과한 뒤 다른 요청이 결제를 끝내면 400으로 거절하고 결제는 그대로 둔다"""
+        # Arrange - 검증과 저장 사이(재고 확인)에 다른 요청이 결제를 만들고 끝낸 상황
+        real_verify = PaymentService.verify_order_stock
+
+        def paid_by_another_request(target):
+            payment = PaymentService.create_payment(target, "card")
+            Payment.objects.filter(pk=payment.pk).update(status="done", payment_key="other_request_key")
+            return real_verify(target)
+
+        mocker.patch.object(PaymentService, "verify_order_stock", side_effect=paid_by_another_request)
+
+        # Act
+        response = authenticated_client.post("/api/payments/request/", {"order_id": order.id}, format="json")
+
+        # Assert
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "order_id" in response.json()
+        assert Payment.objects.get(order=order).payment_key == "other_request_key"
 
     def test_payment_with_points(self, authenticated_client, order_with_points):
         """포인트 사용 주문 - final_amount로 결제"""

@@ -39,6 +39,12 @@ class PaymentCancelError(Exception):
     pass
 
 
+class PaymentRequestError(Exception):
+    """결제 요청을 받을 수 없는 주문"""
+
+    pass
+
+
 class PaymentConfirmError(Exception):
     """결제 승인 관련 에러"""
 
@@ -110,7 +116,11 @@ class PaymentService:
             idempotency_key: 멱등성 키 (클라이언트가 생성, 중복 결제 방지)
 
         Returns:
-            Payment: 생성된 결제 정보
+            Payment: 새로 만든 결제. 주문에 끝나지 않은 결제가 이미 있으면 그 결제
+                (결제창을 닫아 실패한 결제는 결제 대기로 되돌린다)
+
+        Raises:
+            PaymentRequestError: 이미 결제된 주문, 다시 결제할 수 없는 주문
 
         Note:
             멱등성 키는 Redis TTL 60초로 관리됩니다.
@@ -124,18 +134,23 @@ class PaymentService:
 
         # 멱등성 키 확인 (Redis TTL 60초)
         existing_payment = PaymentService._check_idempotency_key(idempotency_key, order)
-        if existing_payment:
+        if existing_payment and existing_payment.status != "aborted":
             logger.info(f"기존 결제 반환 (멱등성): idempotency_key={idempotency_key}, " f"payment_id={existing_payment.id}")
             return existing_payment
 
         # 동시성 제어: Order를 락으로 보호
-        Order.objects.select_for_update().get(pk=order.pk)
+        locked_order = Order.objects.select_for_update().get(pk=order.pk)
 
-        # 기존 Payment가 있으면 삭제 (재시도의 경우)
-        existing_count = Payment.objects.filter(order=order).count()
-        if existing_count > 0:
-            logger.warning(f"기존 결제 정보 삭제: order_id={order.id}, count={existing_count}")
-            Payment.objects.filter(order=order).delete()
+        # 락을 기다리는 동안 다른 요청이 결제를 만들었을 수 있어 여기서 다시 확인한다.
+        # 이미 승인 중인 결제일 수 있으므로 지우지 않고 그대로 쓴다.
+        existing_payment = Payment.objects.filter(order=order).first()
+        if existing_payment:
+            if existing_payment.is_paid:
+                raise PaymentRequestError("이미 결제된 주문입니다.")
+            if existing_payment.status == "aborted":
+                PaymentService._reopen_closed_window(locked_order, existing_payment, payment_method)
+            logger.info(f"기존 결제 반환: order_id={order.id}, payment_id={existing_payment.id}")
+            return existing_payment
 
         # 새 Payment 생성
         payment = Payment.objects.create(
@@ -167,6 +182,31 @@ class PaymentService:
         logger.info(f"결제 정보 생성 완료: payment_id={payment.id}, order_id={order.id}, " f"amount={payment.amount}")
 
         return payment
+
+    @staticmethod
+    def _reopen_closed_window(order: Order, payment: Payment, payment_method: str) -> None:
+        """
+        결제창을 닫아 실패한 결제를 결제 대기로 되돌린다 (호출자가 주문 행을 잠근 상태)
+
+        payment_key 는 승인을 시작할 때 저장하므로, 값이 있으면 토스 승인까지 갔다가 실패한 결제다.
+        그런 결제는 재고와 포인트를 돌려주는 롤백이 예약돼 있어 다시 열지 않는다.
+
+        Raises:
+            PaymentRequestError: 승인을 시작했던 결제이거나 이미 롤백된 주문
+        """
+        if order.status != "confirmed" or payment.payment_key:
+            raise PaymentRequestError("결제에 실패한 주문입니다. 다시 주문해 주세요.")
+
+        payment.status = "ready"
+        payment.method = payment_method
+        payment.fail_reason = ""
+        payment.save(update_fields=["status", "method", "fail_reason", "updated_at"])
+        PaymentLog.objects.create(
+            payment=payment,
+            log_type="request",
+            message="결제 다시 요청",
+            data={"order_id": order.id, "payment_method": payment_method},
+        )
 
     @staticmethod
     @transaction.atomic

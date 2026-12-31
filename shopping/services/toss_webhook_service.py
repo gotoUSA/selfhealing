@@ -549,7 +549,7 @@ class TossWebhookService:
         # 롤백 태스크 트리거 (재고 복구, 포인트 환불)
         order = payment.order
         if order.status in ["pending", "confirmed"]:
-            rollback_payment_failure.delay(order.id, fail_reason or "결제 실패 (웹훅)")
+            rollback_payment_failure.delay(order.id, fail_reason or "결제 실패 (웹훅)", only_if_payment_failed=True)
             logger.info(f"Rollback task triggered for order: {order.id}")
 
         # 웹훅 로그

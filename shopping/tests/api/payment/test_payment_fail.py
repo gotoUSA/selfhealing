@@ -10,7 +10,8 @@ from rest_framework import status
 
 from shopping.models.order import Order
 from shopping.models.payment import Payment, PaymentLog
-from shopping.tasks.payment_tasks import detect_orphaned_orders
+from shopping.services.payment_service import PaymentService
+from shopping.tasks.payment_tasks import detect_orphaned_orders, rollback_payment_failure
 from shopping.tests.factories import (
     OrderFactory,
     OrderItemFactory,
@@ -711,3 +712,96 @@ class TestPaymentFailDuringApproval:
             row.refresh_from_db()
         assert (order.status, payment.status) == ("paid", "done")
         assert product.stock == stock_before
+
+
+@pytest.mark.django_db(transaction=True)
+class TestPayAgainAfterClosingWindow:
+    """결제창을 닫은 고객이 같은 주문을 다시 결제한다"""
+
+    @pytest.fixture
+    def order(self, user, product):
+        order = OrderFactory(user=user, status="confirmed", total_amount=product.price)
+        OrderItemFactory(order=order, product=product, quantity=1)
+        return order
+
+    def _request(self, client, order, **extra):
+        return client.post("/api/payments/request/", {"order_id": order.pk, **extra}, format="json")
+
+    def _close_window(self, client, order):
+        response = client.post(
+            "/api/payments/fail/",
+            {"code": "PAY_PROCESS_CANCELED", "message": "결제 취소", "order_id": order.order_number},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK
+
+    @pytest.mark.parametrize("extra", [{}, {"idempotency_key": "same-key"}])
+    def test_order_can_be_paid_again(self, authenticated_client, order, mocker, extra):
+        """다시 요청하면 같은 결제가 결제 대기로 돌아오고 승인까지 끝난다"""
+        first = self._request(authenticated_client, order, **extra).json()["payment_id"]
+        self._close_window(authenticated_client, order)
+
+        again = self._request(authenticated_client, order, **extra)
+
+        assert again.status_code == status.HTTP_201_CREATED
+        payment = Payment.objects.get(order=order)
+        assert (again.json()["payment_id"], payment.pk, payment.status) == (first, first, "ready")
+        assert PaymentLog.objects.filter(payment=payment, log_type="error").exists()  # 실패 기록은 남는다
+
+        mocker.patch(
+            "shopping.utils.toss_payment.TossPaymentClient.confirm_payment",
+            return_value=TossResponseBuilder.success_response(
+                payment_key="second_try", order_id=order.order_number, amount=int(payment.amount)
+            ),
+        )
+        confirm = authenticated_client.post(
+            reverse("payment-confirm"),
+            {"payment_key": "second_try", "order_id": order.pk, "amount": int(payment.amount)},
+            format="json",
+        )
+
+        assert confirm.status_code == status.HTTP_202_ACCEPTED
+        order.refresh_from_db()
+        payment.refresh_from_db()
+        assert (order.status, payment.status) == ("paid", "done")
+
+    def test_payment_that_reached_approval_is_not_reopened(self, authenticated_client, order):
+        """토스 승인을 시작했던 결제는 재고를 돌려주는 작업이 예약돼 있어 다시 열지 않는다"""
+        payment = PaymentService.create_payment(order, "card")
+        Payment.objects.filter(pk=payment.pk).update(status="aborted", payment_key="rejected_by_toss")
+
+        response = self._request(authenticated_client, order)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        payment.refresh_from_db()
+        assert payment.status == "aborted"
+
+    def test_cleanup_queued_before_the_retry_gives_nothing_back(self, authenticated_client, order, product, mocker):
+        """고아 주문 정리가 예약된 뒤 고객이 다시 시도하면, 늦게 실행된 정리는 재고를 돌려주지 않는다"""
+        self._request(authenticated_client, order)
+        self._close_window(authenticated_client, order)
+        Order.objects.filter(pk=order.pk).update(updated_at=timezone.now() - timedelta(minutes=11))
+        product.refresh_from_db()
+        stock_before = product.stock
+        queued = mocker.patch("shopping.tasks.payment_tasks.rollback_payment_failure.delay")
+        assert detect_orphaned_orders()["triggered"] == 1
+
+        assert self._request(authenticated_client, order).status_code == status.HTTP_201_CREATED
+        result = rollback_payment_failure(*queued.call_args.args, **queued.call_args.kwargs)
+
+        assert result["status"] == "skipped"
+        order.refresh_from_db()
+        product.refresh_from_db()
+        assert (order.status, product.stock) == ("confirmed", stock_before)
+
+    def test_order_already_cleaned_up_is_not_reopened(self, authenticated_client, order):
+        """정리가 먼저 끝나 재고를 돌려준 주문은 다시 결제할 수 없다"""
+        self._request(authenticated_client, order)
+        self._close_window(authenticated_client, order)
+        rollback_payment_failure(order.pk, "Orphan detection", only_if_payment_failed=True)
+
+        response = self._request(authenticated_client, order)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        order.refresh_from_db()
+        assert (order.status, Payment.objects.get(order=order).status) == ("payment_failed", "aborted")

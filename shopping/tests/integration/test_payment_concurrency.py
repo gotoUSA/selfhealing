@@ -682,11 +682,11 @@ class TestPaymentConcurrencyIntegration:
     ):
         """
         Purpose:
-            동일 주문에 대한 중복 결제 요청 시 기존 것 삭제하고 새로 생성
+            동일 주문에 대한 중복 결제 요청은 모두 같은 결제를 받는다 (먼저 만든 결제를 지우지 않는다)
         Scenario:
             Same order, 3 concurrent payment requests
         Expected:
-            All requests handled, final Payment count = 1
+            All requests succeed with the same payment_id, final Payment count = 1
         """
         # Arrange
         user = user_factory(username="retry_user")
@@ -732,5 +732,6 @@ class TestPaymentConcurrencyIntegration:
         # Assert
         success_count = sum(1 for r in results if r.get("success", False))
 
-        assert success_count >= 1, f"최소 1개 성공. 성공: {success_count}"
-        assert Payment.objects.filter(order=order).count() == 1, "최종 Payment는 1개만 존재해야 함"
+        assert success_count == 3, f"3개 모두 성공해야 함. 결과: {results}"
+        payment = Payment.objects.get(order=order)
+        assert {r["payment_id"] for r in results} == {payment.id}, f"모두 같은 결제여야 함. 결과: {results}"

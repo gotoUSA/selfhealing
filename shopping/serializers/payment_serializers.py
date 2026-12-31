@@ -133,22 +133,26 @@ class PaymentRequestSerializer(serializers.Serializer):
 
     def create(self, validated_data):
         """결제 정보 생성 (PaymentService 사용)"""
-        # 이미 미결제 Payment가 있으면 재사용
-        if hasattr(self, "existing_payment") and self.existing_payment:
+        # 이미 미결제 Payment가 있으면 재사용 (실패한 결제를 다시 열지는 서비스가 주문을 잠그고 정한다)
+        if self.existing_payment and self.existing_payment.status != "aborted":
             return self.existing_payment
 
-        from ..services.payment_service import PaymentService
+        from ..services.payment_service import PaymentRequestError, PaymentService
 
         order = self.order
         payment_method = validated_data.get("payment_method", "card")
         idempotency_key = validated_data.get("idempotency_key")
 
         # PaymentService를 통해 결제 정보 생성 (멱등성 키 전달)
-        payment = PaymentService.create_payment(
-            order=order,
-            payment_method=payment_method,
-            idempotency_key=idempotency_key if idempotency_key else None,
-        )
+        try:
+            payment = PaymentService.create_payment(
+                order=order,
+                payment_method=payment_method,
+                idempotency_key=idempotency_key if idempotency_key else None,
+            )
+        except PaymentRequestError as e:
+            # 검증을 통과한 뒤 다른 요청이 결제를 끝냈거나, 다시 열 수 없는 결제인 경우. 검증 오류와 같은 모양으로 답한다
+            raise serializers.ValidationError({"order_id": [str(e)]}) from e
 
         return payment
 

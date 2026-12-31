@@ -592,7 +592,7 @@ def _alert_finalize_exhausted(payment_id: int, error: Exception) -> None:
     soft_time_limit=25,
     acks_late=True,
 )
-def rollback_payment_failure(self, order_id: int, fail_reason: str = "") -> dict:
+def rollback_payment_failure(self, order_id: int, fail_reason: str = "", only_if_payment_failed: bool = False) -> dict:
     """
     결제 실패 시 롤백 처리
     - 주문 상태를 payment_failed로 변경
@@ -602,6 +602,8 @@ def rollback_payment_failure(self, order_id: int, fail_reason: str = "") -> dict
     Args:
         order_id: 주문 ID
         fail_reason: 실패 사유
+        only_if_payment_failed: 실행하는 시점에도 결제가 실패 상태일 때만 롤백한다.
+            예약된 뒤 고객이 다시 결제를 시도한 주문의 재고를 돌려주지 않게 한다.
 
     Returns:
         롤백 처리 결과
@@ -643,6 +645,14 @@ def rollback_payment_failure(self, order_id: int, fail_reason: str = "") -> dict
             if order.status not in ["pending", "confirmed"]:
                 logger.warning(f"롤백 불가능한 상태: order_id={order_id}, status={order.status}")
                 return {"status": "skipped", "reason": f"invalid status: {order.status}", "order_id": order_id}
+
+            # 결제 다시 요청(PaymentService.create_payment)도 주문 행을 잠그므로 둘 중 먼저 온 쪽만 처리된다
+            if (
+                only_if_payment_failed
+                and not Payment.objects.filter(order=order, status__in=["aborted", "failed", "expired"]).exists()
+            ):
+                logger.info(f"고객이 다시 결제 중이라 롤백 건너뜀: order_id={order_id}")
+                return {"status": "skipped", "reason": "payment retried", "order_id": order_id}
 
             # 2. 재고 복구
             stock_restored_count = 0
@@ -770,7 +780,9 @@ def detect_orphaned_orders(self, threshold_minutes: int = 10) -> dict:
 
             # 롤백 태스크 트리거
             rollback_payment_failure.delay(
-                order_id=order.id, fail_reason=f"Orphan detection (stale for >{threshold_minutes}min)"
+                order_id=order.id,
+                fail_reason=f"Orphan detection (stale for >{threshold_minutes}min)",
+                only_if_payment_failed=True,
             )
             triggered_count += 1
 
