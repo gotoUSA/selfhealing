@@ -152,7 +152,6 @@ class TestConfirmWebhookRaceInvariant:
                         payment=Payment.objects.get(pk=payment.pk),
                         payment_key=payment.payment_key,
                         order_id=int(payment.toss_order_id),
-                        amount=int(payment.amount),
                         user=user,
                     )
                     with lock:
@@ -263,7 +262,6 @@ class TestConfirmWebhookRaceInvariant:
                         payment=Payment.objects.get(pk=payment.pk),
                         payment_key=payment.payment_key,
                         order_id=int(payment.toss_order_id),
-                        amount=int(payment.amount),
                         user=user,
                     )
                     with lock:
@@ -376,7 +374,6 @@ class TestConfirmWebhookRaceInvariant:
                         payment=Payment.objects.get(pk=payment.pk),
                         payment_key=payment.payment_key,
                         order_id=int(payment.toss_order_id),
-                        amount=int(payment.amount),
                         user=user,
                     )
                     with lock:
@@ -488,7 +485,6 @@ class TestConfirmAfterWebhook:
                     payment=Payment.objects.get(pk=payment.pk),
                     payment_key=payment.payment_key,
                     order_id=int(payment.toss_order_id),
-                    amount=int(payment.amount),
                     user=user,
                 )
 
@@ -542,7 +538,6 @@ class TestConfirmBeforeWebhook:
                 payment=Payment.objects.get(pk=payment.pk),
                 payment_key=payment.payment_key,
                 order_id=int(payment.toss_order_id),
-                amount=int(payment.amount),
                 user=user,
             )
 

@@ -54,7 +54,7 @@ class TestPaymentKeepsNewCart:
 
     def test_success_page(self, user, order, payment, new_cart, toss_approves):
         """결제 완료 화면 (confirm_payment_sync)"""
-        PaymentService.confirm_payment_sync(payment, "test_key", order.id, int(payment.amount), user)
+        PaymentService.confirm_payment_sync(payment, "test_key", order.id, user)
 
         _assert_paid_and_cart_kept(order, new_cart)
 

@@ -440,7 +440,7 @@ class TestConfirmStoresPaymentKey:
         )
 
         with pytest.raises(RuntimeError):
-            PaymentService.confirm_payment_async(payment, "key_from_widget", order.id, int(payment.amount), user)
+            PaymentService.confirm_payment_async(payment, "key_from_widget", order.id, user)
 
         payment.refresh_from_db()
         assert payment.status == "in_progress"
@@ -459,7 +459,7 @@ class TestConfirmStoresPaymentKey:
         )
 
         with pytest.raises(PaymentConfirmError):
-            PaymentService.confirm_payment_async(payment, "taken_key", order.id, int(payment.amount), user)
+            PaymentService.confirm_payment_async(payment, "taken_key", order.id, user)
 
         payment.refresh_from_db()
         assert payment.status == "ready"

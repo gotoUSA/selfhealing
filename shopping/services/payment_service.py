@@ -208,8 +208,15 @@ class PaymentService:
         )
 
     @staticmethod
+    def _require_payment_owner(payment: Payment, user) -> None:
+        """본인 결제가 아니면 거절한다 (주문번호는 추측할 수 있어, 있는 결제인지도 알려 주지 않는다)"""
+        if payment.order.user_id != user.id:
+            logger.warning(f"다른 사용자의 결제 승인 요청: payment_id={payment.id}, user_id={user.id}")
+            raise PaymentConfirmError("결제 정보를 찾을 수 없습니다.")
+
+    @staticmethod
     @transaction.atomic
-    def confirm_payment_sync(payment: Payment, payment_key: str, order_id: int, amount: int, user) -> dict[str, Any]:
+    def confirm_payment_sync(payment: Payment, payment_key: str, order_id: int, user) -> dict[str, Any]:
         """
         결제 승인 처리 (동기 버전 - 롤백용)
 
@@ -217,8 +224,10 @@ class PaymentService:
             payment: 결제 객체
             payment_key: 토스페이먼츠 결제 키
             order_id: 주문 번호
-            amount: 결제 금액
-            user: 요청한 사용자
+            user: 요청한 사용자 (본인 결제만 승인한다)
+
+        금액은 받지 않는다 — 결제창은 브라우저에서 열려 고객이 금액을 바꿔 인증할 수 있다. 토스에는 저장된 금액만
+        보내고, 인증한 금액과 다르면 토스가 거절한다. 새 입구가 생겨도 틀린 금액을 넘길 수 없다.
 
         Returns:
             결제 승인 결과
@@ -232,6 +241,8 @@ class PaymentService:
 
         # 동시성 제어: 결제 객체를 락으로 보호하고 최신 상태 확인
         payment = Payment.objects.select_for_update().get(pk=payment.pk)
+        PaymentService._require_payment_owner(payment, user)
+        amount = int(payment.amount)
 
         # 이미 처리된 결제인지 확인
         if payment.is_paid:
@@ -495,7 +506,7 @@ class PaymentService:
         return payment
 
     @staticmethod
-    def confirm_payment_async(payment: Payment, payment_key: str, order_id: int, amount: int, user) -> dict[str, Any]:
+    def confirm_payment_async(payment: Payment, payment_key: str, order_id: int, user) -> dict[str, Any]:
         """
         결제 승인 처리 (비동기 버전)
 
@@ -507,8 +518,9 @@ class PaymentService:
             payment: 결제 객체
             payment_key: 토스페이먼츠 결제 키
             order_id: 주문 ID
-            amount: 결제 금액
-            user: 요청한 사용자
+            user: 요청한 사용자 (본인 결제만 승인한다)
+
+        금액은 받지 않는다 (confirm_payment_sync 와 같은 이유)
 
         Returns:
             {'status': 'processing', 'payment_id': ..., 'task_id': ...}
@@ -526,6 +538,8 @@ class PaymentService:
         with transaction.atomic():
             # DB lock으로 동시 요청 직렬화
             payment = Payment.objects.select_for_update().get(pk=payment.pk)
+            PaymentService._require_payment_owner(payment, user)
+            amount = int(payment.amount)
 
             # 이미 완료된 결제 확인
             if payment.is_paid:

@@ -193,7 +193,7 @@ class TestCancelWhileApprovalInFlight:
         payment.refresh_from_db()
         assert payment.status == "canceled"
         with pytest.raises(PaymentConfirmError):
-            PaymentService.confirm_payment_async(payment, "late_key", order.id, int(payment.amount), user)
+            PaymentService.confirm_payment_async(payment, "late_key", order.id, user)
 
     def test_finalize_does_not_resurrect_a_canceled_order(self, user, product, mocker, django_capture_on_commit_callbacks):
         """울타리 밖의 경합으로 취소된 주문에 승인이 도착해도 결제 완료로 덮지 않는다 — 결제는 사실대로 done + 알림"""

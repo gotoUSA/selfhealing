@@ -55,8 +55,8 @@ class TestOrderPaymentIntegration:
             # 비동기 메서드를 모킹하여 동기 버전을 직접 호출
             from shopping.services.payment_service import PaymentService
 
-            mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+            mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                 {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
             )[1]
 
@@ -134,8 +134,8 @@ class TestOrderPaymentIntegration:
 
             from shopping.services.payment_service import PaymentService
 
-            mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+            mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                 {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
             )[1]
 
@@ -356,8 +356,8 @@ class TestOrderPaymentIntegration:
 
             from shopping.services.payment_service import PaymentService
 
-            mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+            mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                 {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
             )[1]
 
@@ -414,8 +414,8 @@ class TestOrderPaymentIntegration:
 
             from shopping.services.payment_service import PaymentService
 
-            mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+            mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                 {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
             )[1]
 
@@ -482,8 +482,8 @@ class TestOrderPaymentIntegration:
 
                 from shopping.services.payment_service import PaymentService
 
-                mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                    PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+                mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                    PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                     {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
                 )[1]
 
@@ -544,8 +544,8 @@ class TestOrderPaymentIntegration:
 
             from shopping.services.payment_service import PaymentService
 
-            mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+            mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                 {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
             )[1]
 
@@ -617,8 +617,8 @@ class TestOrderPaymentIntegration:
 
             from shopping.services.payment_service import PaymentService
 
-            mock_async.side_effect = lambda payment, payment_key, order_id, amount, user: (
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user),
+            mock_async.side_effect = lambda payment, payment_key, order_id, user: (
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user),
                 {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"},
             )[1]
 

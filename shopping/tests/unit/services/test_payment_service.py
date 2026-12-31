@@ -163,7 +163,6 @@ class TestPaymentServiceConfirmPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -221,7 +220,6 @@ class TestPaymentServiceConfirmPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=0,
             user=user,
         )
 
@@ -252,7 +250,6 @@ class TestPaymentServiceConfirmPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -282,7 +279,6 @@ class TestPaymentServiceConfirmPaymentValidation:
                 payment=payment,
                 payment_key="test_payment_key",
                 order_id=order.order_number,
-                amount=int(order.final_amount),
                 user=user,
             )
 
@@ -319,7 +315,6 @@ class TestPaymentServiceConfirmPaymentValidation:
                 payment=payment,
                 payment_key="test_payment_key",
                 order_id=order.order_number,
-                amount=int(order.final_amount),
                 user=user,
             )
 
@@ -343,7 +338,6 @@ class TestPaymentServiceConfirmPaymentAsync:
                 payment=payment,
                 payment_key="test_payment_key",
                 order_id=order.id,
-                amount=int(order.final_amount),
                 user=user,
             )
 
@@ -362,7 +356,6 @@ class TestPaymentServiceConfirmPaymentAsync:
                 payment=payment,
                 payment_key="test_payment_key",
                 order_id=order.id,
-                amount=int(order.final_amount),
                 user=user,
             )
 
@@ -381,7 +374,6 @@ class TestPaymentServiceConfirmPaymentAsync:
                 payment=payment,
                 payment_key="test_payment_key",
                 order_id=order.id,
-                amount=int(order.final_amount),
                 user=user,
             )
 
@@ -410,7 +402,6 @@ class TestPaymentServiceConfirmPaymentAsync:
             payment=payment,
             payment_key="test_payment_key",
             order_id=order.id,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -462,7 +453,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -533,7 +523,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -585,7 +574,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -648,7 +636,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -698,7 +685,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -747,7 +733,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -802,7 +787,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 
@@ -850,7 +834,6 @@ class TestPaymentServiceCancelPayment:
             payment=payment,
             payment_key="test_payment_key_123",
             order_id=order.order_number,
-            amount=int(order.final_amount),
             user=user,
         )
 

@@ -111,7 +111,6 @@ class TestVirtualAccountConfirm:
             payment=payment,
             payment_key="va_key_001",
             order_id=order.id,
-            amount=int(payment.amount),
             user=user,
         )
 
@@ -156,7 +155,6 @@ class TestVirtualAccountConfirm:
                 payment=payment,
                 payment_key="va_key_001",
                 order_id=order.id,
-                amount=int(payment.amount),
                 user=user,
             )
 

@@ -431,8 +431,8 @@ def payment_confirm_context(mock_payment_success):
 
             from shopping.services.payment_service import PaymentService
 
-            def sync_wrapper(payment, payment_key, order_id, amount, user):
-                PaymentService.confirm_payment_sync(payment, payment_key, order_id, amount, user)
+            def sync_wrapper(payment, payment_key, order_id, user):
+                PaymentService.confirm_payment_sync(payment, payment_key, order_id, user)
                 return {"status": "processing", "payment_id": payment.id, "task_id": "test", "message": "test"}
 
             mock_async.side_effect = sync_wrapper

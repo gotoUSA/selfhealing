@@ -26,6 +26,19 @@ from .mixins import EmailVerificationRequiredMixin
 logger = logging.getLogger(__name__)
 
 
+def _unexpected_error_response(error: str) -> Response:
+    """
+    예상하지 못한 예외의 500 응답 (except 블록 안에서 부른다)
+
+    예외 내용에는 DB 주소나 SQL 이 들어갈 수 있어 서버 로그에만 남기고, 응답에는 정해진 문구만 보낸다.
+    """
+    logger.exception(error)
+    return Response(
+        {"error": error, "message": "결제 상태를 확인한 뒤 다시 시도해주세요."},
+        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
+
+
 # ===== Swagger 문서화용 응답 Serializers =====
 
 
@@ -261,7 +274,6 @@ class PaymentConfirmView(EmailVerificationRequiredMixin, APIView):
                 payment=payment,
                 payment_key=serializer.validated_data["payment_key"],
                 order_id=serializer.validated_data["order_id"],
-                amount=serializer.validated_data["amount"],
                 user=request.user,
             )
 
@@ -311,8 +323,6 @@ class PaymentConfirmView(EmailVerificationRequiredMixin, APIView):
 
         except Exception as e:
             # 기타 에러
-            logger.error(f"Payment confirm error: {str(e)}")
-
             # 결제 실패 처리
             payment.mark_as_failed(str(e))
 
@@ -324,10 +334,7 @@ class PaymentConfirmView(EmailVerificationRequiredMixin, APIView):
                 data={"error": str(e)},
             )
 
-            return Response(
-                {"error": "결제 처리 중 오류가 발생했습니다.", "message": str(e)},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+            return _unexpected_error_response("결제 처리 중 오류가 발생했습니다.")
 
 
 class PaymentCancelView(APIView):
@@ -399,11 +406,7 @@ class PaymentCancelView(APIView):
                 return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
             # 기타 예외
-            logger.error(f"Unexpected error in payment cancel: {str(e)}")
-            return Response(
-                {"error": "결제 취소 중 오류가 발생했습니다.", "message": str(e)},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+            return _unexpected_error_response("결제 취소 중 오류가 발생했습니다.")
 
 
 class PaymentStatusView(APIView):
@@ -537,17 +540,8 @@ class PaymentFailView(APIView):
             logger.warning(f"결제 실패 처리 거절: payment_id={payment.id}, {str(e)}")
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-        except Exception as e:
-            # 예외 발생 시 로그 기록
-            logger.error(f"결제 실패 처리 중 오류 발생: {str(e)}")
-
-            return Response(
-                {
-                    "error": "결제 실패 처리 중 오류가 발생했습니다.",
-                    "message": str(e),
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        except Exception:
+            return _unexpected_error_response("결제 실패 처리 중 오류가 발생했습니다.")
 
 
 class PointsOnlyPaymentResponseSerializer(drf_serializers.Serializer):
@@ -663,15 +657,8 @@ class PointsOnlyPaymentView(EmailVerificationRequiredMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        except Exception as e:
-            logger.error(f"포인트 전액 결제 중 오류: order_id={order_id}, error={str(e)}")
-            return Response(
-                {
-                    "error": "결제 처리 중 오류가 발생했습니다.",
-                    "message": str(e),
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        except Exception:
+            return _unexpected_error_response("결제 처리 중 오류가 발생했습니다.")
 
 
 class StockVerificationResponseSerializer(drf_serializers.Serializer):
@@ -901,12 +888,11 @@ def payment_success(request):
         # Payment 찾기 (toss_order_id = 결제창에 넘긴 orderId = 주문번호)
         payment = Payment.objects.get(toss_order_id=order_id)
 
-        # PaymentService를 통한 결제 승인 처리
+        # PaymentService를 통한 결제 승인 처리 (주소의 amount 는 쓰지 않는다 — 저장된 금액으로 승인한다)
         result = PaymentService.confirm_payment_sync(
             payment=payment,
             payment_key=payment_key,
             order_id=payment.order_id,
-            amount=int(amount),
             user=request.user,
         )
 
