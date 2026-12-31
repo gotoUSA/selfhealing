@@ -56,7 +56,7 @@ class TestFailedOrderRestoresCart:
         ordered_cart = _ordered_cart(user, product, quantity=2)
         new_cart = Cart.objects.create(user=user, is_active=True)
         CartItem.objects.create(cart=new_cart, product=other, quantity=1)
-        order = order_factory(status="pending", cart=ordered_cart)
+        order = order_factory(status="pending", cart=ordered_cart, total_amount=product.price * 2)
 
         result = process_order_heavy_tasks(order_id=order.id, cart_id=ordered_cart.id)
 
@@ -74,7 +74,7 @@ class TestFailedOrderRestoresCart:
         ordered_cart = _ordered_cart(user, product, quantity=2)
         new_cart = Cart.objects.create(user=user, is_active=True)
         CartItem.objects.create(cart=new_cart, product=product, quantity=1)
-        order = order_factory(status="pending", cart=ordered_cart)
+        order = order_factory(status="pending", cart=ordered_cart, total_amount=product.price * 2)
 
         process_order_heavy_tasks(order_id=order.id, cart_id=ordered_cart.id)
 
@@ -86,7 +86,7 @@ class TestFailedOrderRestoresCart:
         product.stock = 1
         product.save()
         ordered_cart = _ordered_cart(user, product, quantity=2)
-        order = order_factory(status="pending", cart=ordered_cart)
+        order = order_factory(status="pending", cart=ordered_cart, total_amount=product.price * 2)
 
         process_order_heavy_tasks(order_id=order.id, cart_id=ordered_cart.id)
 

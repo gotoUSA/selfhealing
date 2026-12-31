@@ -40,6 +40,9 @@ ORDER_EXPIRED_FAILURE_REASON = "결제 시간 초과"
 # (pending·OrderItem 0개)을 republish_stalled_orders 가 실패로 닫을 때 기록하는 사유
 ORDER_STALLED_FAILURE_REASON = "주문 처리 지연"
 
+# 주문 요청 때 계산한 총액과 워커가 읽은 항목 합계가 다를 때(그 사이 가격이나 장바구니가 바뀜) 기록하는 사유
+ORDER_AMOUNT_CHANGED_FAILURE_REASON = "주문하는 사이 상품 가격이나 장바구니가 바뀌었습니다. 확인하고 다시 주문해주세요."
+
 
 # ==================== Toss 결제 승인 타임아웃 ====================
 # 승인 API 의 (연결, 읽기) 타임아웃(초). 합이 call_toss_confirm_api 의 soft_time_limit 보다 짧아야 한다 —

@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from ..constants import (
     LIVE_PAYMENT_STATUSES,
+    ORDER_AMOUNT_CHANGED_FAILURE_REASON,
     ORDER_EXPIRED_FAILURE_REASON,
     ORDER_STALLED_FAILURE_REASON,
     ORDER_UNPAID_STATUSES,
@@ -66,7 +67,27 @@ def process_order_heavy_tasks(order_id: int, cart_id: int, use_points: int = 0) 
 
             # 3. 재고 차감 및 OrderItem 생성
             # ✅ Deadlock 방지: Product ID 순서대로 정렬하여 락 획득 순서를 일관되게 유지
-            cart_items = cart.items.select_related("product").order_by("product_id").all()
+            cart_items = list(cart.items.select_related("product").order_by("product_id"))
+
+            # 총액은 주문 요청 때 계산했고 가격과 수량은 지금 읽었다 — 그 사이 가격이나 장바구니가 바뀌었으면
+            # 낸 돈과 항목이 어긋난다(환불은 항목 가격으로 계산한다). 재고를 건드리기 전에 닫고 장바구니를 돌려준다.
+            # 아래 OrderItem 은 여기서 읽은 객체로 만들므로 이 비교를 지나면 합계가 총액과 같다.
+            items_total = sum(item.product.price * item.quantity for item in cart_items)
+            if items_total != order.total_amount:
+                logger.warning(
+                    f"주문 총액 불일치: order_id={order_id}, total_amount={order.total_amount}, items_total={items_total}"
+                )
+                order.status = "failed"
+                order.failure_reason = ORDER_AMOUNT_CHANGED_FAILURE_REASON
+                order.save(update_fields=["status", "failure_reason", "updated_at"])
+
+                _restore_cart(cart_id)
+
+                return {
+                    "status": "failed",
+                    "reason": "amount_changed",
+                    "order_id": order_id,
+                }
 
             for cart_item in cart_items:
                 product = Product.objects.select_for_update().get(pk=cart_item.product.pk)
