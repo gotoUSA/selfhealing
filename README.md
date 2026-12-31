@@ -54,6 +54,7 @@
 | 두 번 배달돼도 한 번 | `shopping/tasks/point_tasks.py`, `shopping/tasks/email_tasks.py` | 적립은 주문 행 락과 유니크 제약으로 한 번만. 워커를 죽여 재배달시키는 실험으로 확인. 메일은 예외로, SMTP 서버가 받은 직후 워커가 죽으면 한 통 더 갈 수 있다 (`shopping/tests/tasks/test_task_at_least_once.py`) |
 | 주문 취소와 반품 | `shopping/services/order_service.py` `cancel_order`, `payment_service.py` `cancel_payment` | 다섯 번 동시에 눌러도 한 번만 취소. 반품은 포인트와 카드로 낸 비율대로 나눠 환불하고, 여러 번 나눠 반품해도 합이 맞다 (`shopping/tests/api/order/test_order_cancel_paths.py`) |
 | 포인트 | `shopping/services/point_service.py` `use_points_fifo`, `refund_used_points`, `expire_points` | 만료 임박 순으로 쓰고, 환불하면 원래 만료일로 되돌린다. 주문하고 취소하면 만료일이 사라지던 결함을 막는다 (`shopping/tests/api/point/test_point_ledger_paths.py`) |
+| DB 제약 | `shopping/models/payment.py`, `shopping/models/point.py`, `shopping/models/cart.py` | 주문당 결제 하나, 주문당 구매 적립 한 번, 회원당 활성 장바구니 하나를 DB 제약으로 보장. 주문 상품에는 주문 당시 상품명과 가격을 따로 저장(`shopping/models/order.py`) |
 | 상품 카드 쿼리 | `shopping/services/product_query_service.py` `product_card_queryset` | 목록, 장바구니, 주문 상세가 같은 쿼리를 쓴다 (`shopping/tests/api/test_query_counts.py`) |
 | 결제 복구 계층(라이브러리의 원형) | `shopping/services/payment_recovery_service.py` | **결제 흐름에는 연결되지 않은** 원형 기록. 실제 복구는 `payment_tasks.py`의 재시도와 대사 스윕이 한다 |
 
