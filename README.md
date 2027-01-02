@@ -9,6 +9,8 @@
 
 토스페이먼츠 결제, JWT와 소셜 로그인, 포인트, 비동기 주문 처리가 있는 Django REST API. 2025년 8월부터 12월까지 만든 개인 프로젝트다. 레포 이름이 `selfhealing`인 이유는 [결제 복구 계층에 대해](#결제-복구-계층에-대해)에 적었다.
 
+2026년 12월에 [상담 에이전트](https://github.com/gotoUSA/shopping-agent)와 함께 AWS EC2 한 대에 배포해 서버 강제 재부팅, 워커 종료, DB 삭제 뒤 복구를 실험하고 내렸다([구성과 결과](https://github.com/gotoUSA/shopping-agent#배포와-고장-실험)).
+
 ---
 
 ## 설계 결정
@@ -17,7 +19,7 @@
 
 **1. 결제 승인을 트랜잭션 밖 Celery 작업으로 옮겼다**
 - 문제: 결제사 응답을 기다리는 동안 DB 락을 잡고 있어, 응답이 8초 늦으면 같은 결제의 중복 요청이 5초 가까이 기다렸다. 지금은 0.05초에 거절한다([측정](docs/measurements/payment-confirm.ko.md)).
-- 다른 방법: `nowait`는 중복 요청만 바로 거절할 뿐 첫 요청이 락과 DB 연결을 계속 잡는다. 서킷 브레이커는 붙여서 재 보니 토스가 5분간 느릴 때 들어온 결제 60건 중 47건이 실패해 넣지 않았다(없을 때 0건, mock 토스로 각 1회, [기록](https://github.com/gotoUSA/shopping-agent/blob/main/docs/drills/B6_local.md)).
+- 다른 방법: `nowait`는 중복 요청만 바로 거절할 뿐 첫 요청이 락과 DB 연결을 계속 잡는다. 서킷 브레이커는 붙여서 재 보니 토스가 5분간 느릴 때 들어온 결제 60건 중 47건이 실패해 넣지 않았다(없을 때 0건, mock 토스로 각 1회, [기록](https://github.com/gotoUSA/shopping-agent/blob/master/docs/drills/B6_local.md)).
 - 감수한 것: 승인 결과를 바로 주지 못해 화면에서 결제 상태를 다시 확인해야 한다. 응답을 못 받은 승인은 30초 뒤 토스에 조회해 정하는데, 그때도 토스가 처리 중이면 되돌린 뒤에 승인될 수 있다.
 
 **2. 주문의 상품 행을 상품 ID 순으로 잠근다**
